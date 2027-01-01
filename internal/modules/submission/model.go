@@ -22,8 +22,13 @@ type Record struct {
 	Subject         string        `json:"subject"`
 	Message         string        `json:"message"`
 	Status          string        `json:"status"`
-	CreatedAt       time.Time     `json:"created_at"`
-	UpdatedAt       time.Time     `json:"updated_at"`
+	AdminReply      string        `json:"admin_reply,omitempty"`
+	HandledAt       *time.Time    `json:"handled_at,omitempty"`
+	// Requester details are filled in when listing.
+	RequesterName  string    `json:"requester_name,omitempty"`
+	RequesterEmail string    `json:"requester_email,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type CreateSupportRequest struct {
@@ -36,6 +41,12 @@ type CreateFeedbackRequest struct {
 	Category string `json:"category"`
 	Subject  string `json:"subject"`
 	Message  string `json:"message"`
+}
+
+// UpdateRequest is an administrator's answer to a submission.
+type UpdateRequest struct {
+	Status string `json:"status"`
+	Reply  string `json:"reply,omitempty"`
 }
 
 type CreateInput struct {

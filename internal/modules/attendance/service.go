@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -13,9 +14,17 @@ type Service interface {
 	SetPIN(ctx context.Context, storeID, userID, pin string) error
 	RequestOwnerPINReset(ctx context.Context, storeID string) error
 	ConfirmOwnerPINReset(ctx context.Context, token, pin string) error
-	Clock(ctx context.Context, storeID, userID, pin, createdBy string) (*ClockResponse, error)
+	Clock(ctx context.Context, storeID, userID, pin, createdBy string, action EventType) (*ClockResponse, error)
 	ListRecent(ctx context.Context, storeID string, limit int) ([]*AttendanceEvent, error)
 }
+
+// ErrNotClockedIn is returned when clocking out someone who has no open shift.
+var ErrNotClockedIn = errors.New("this staff member is not clocked in")
+
+// forgottenShiftAfter is how old a clock-in must be before clocking in again is
+// treated as a new arrival (the previous clock-out was forgotten) rather than
+// as unlocking the store again during the same shift.
+const forgottenShiftAfter = 16 * time.Hour
 
 type service struct {
 	repo        Repository
@@ -42,9 +51,12 @@ func (s *service) SetPIN(ctx context.Context, storeID, userID, pin string) error
 	return s.repo.SetPIN(ctx, storeID, userID, string(hash))
 }
 
-func (s *service) Clock(ctx context.Context, storeID, userID, pin, createdBy string) (*ClockResponse, error) {
+func (s *service) Clock(ctx context.Context, storeID, userID, pin, createdBy string, action EventType) (*ClockResponse, error) {
 	if !isValidPIN(pin) {
 		return nil, errors.New("PIN must contain 4 to 6 digits")
+	}
+	if action != "" && action != EventClockIn && action != EventClockOut {
+		return nil, errors.New("action must be CLOCK_IN or CLOCK_OUT")
 	}
 	hash, err := s.repo.GetPINHash(ctx, storeID, userID)
 	if err != nil {
@@ -54,15 +66,27 @@ func (s *service) Clock(ctx context.Context, storeID, userID, pin, createdBy str
 		return nil, errors.New("invalid staff PIN")
 	}
 
-	last, err := s.repo.GetLastEventType(ctx, storeID, userID)
+	last, err := s.repo.GetLastEvent(ctx, storeID, userID)
 	if err != nil {
 		return nil, err
 	}
-	eventType := EventClockIn
+	clockedIn := last != nil && last.EventType == EventClockIn
+	eventType := action
+	if eventType == "" {
+		eventType = EventClockIn
+		if clockedIn {
+			eventType = EventClockOut
+		}
+	}
 	nextAction := EventClockOut
-	if last != nil && *last == EventClockIn {
-		eventType = EventClockOut
+	if eventType == EventClockOut {
 		nextAction = EventClockIn
+	}
+	if eventType == EventClockIn && clockedIn && time.Since(last.OccurredAt) < forgottenShiftAfter {
+		return &ClockResponse{Event: *last, NextAction: nextAction, Unchanged: true}, nil
+	}
+	if eventType == EventClockOut && !clockedIn {
+		return nil, ErrNotClockedIn
 	}
 
 	storeUUID, staffUUID, err := parseIDs(storeID, userID)

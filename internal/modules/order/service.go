@@ -61,6 +61,7 @@ func (s *service) calculate(ctx context.Context, storeID string, cartItems []Car
 	}
 	var subtotal float64
 	items := make([]*OrderItem, 0, len(cartItems))
+	wanted := make(map[uuid.UUID]int, len(cartItems))
 	for _, item := range cartItems {
 		if item.Quantity <= 0 {
 			return nil, nil, fmt.Errorf("quantity must be > 0 for product %s", item.VendorStoreProductID)
@@ -69,27 +70,32 @@ func (s *service) calculate(ctx context.Context, storeID string, cartItems []Car
 		if err != nil {
 			return nil, nil, fmt.Errorf("invalid vendor_store_product_id: %w", err)
 		}
-		price, available, err := s.repo.GetProductPrice(ctx, storeID, item.VendorStoreProductID)
+		product, err := s.repo.GetStoreProduct(ctx, storeID, item.VendorStoreProductID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("product %s not found in this store", item.VendorStoreProductID)
 		}
-		if !available {
-			return nil, nil, fmt.Errorf("product %s is currently unavailable", item.VendorStoreProductID)
+		if !product.Available {
+			return nil, nil, fmt.Errorf("this item is currently unavailable from this store")
 		}
-		lineTotal := price * float64(item.Quantity)
+		// One product can span several lines (one per file), so compare the sum.
+		wanted[productID] += item.Quantity
+		if wanted[productID] > product.Stock {
+			return nil, nil, &StockError{Name: product.Name, Left: product.Stock}
+		}
+		lineTotal := product.Price * float64(item.Quantity)
 		subtotal += lineTotal
-		items = append(items, &OrderItem{ID: uuid.New(), VendorStoreProductID: productID, Quantity: item.Quantity, UnitPrice: price, LineTotal: lineTotal, Customisation: item.Customisation})
+		items = append(items, &OrderItem{ID: uuid.New(), VendorStoreProductID: productID, Quantity: item.Quantity, UnitPrice: product.Price, LineTotal: lineTotal, Customisation: item.Customisation})
 	}
 	if discount < 0 {
 		discount = 0
+	}
+	if discount > subtotal {
+		discount = subtotal
 	}
 	if deliveryFee < 0 {
 		deliveryFee = 0
 	}
 	taxable := subtotal - discount
-	if taxable < 0 {
-		taxable = 0
-	}
 	tax := taxable * 0.16
 	return &OrderQuote{
 		Subtotal: round2(subtotal), Discount: round2(discount), Tax: round2(tax),
@@ -106,6 +112,15 @@ var validTransitions = map[OrderStatus][]OrderStatus{
 	StatusReady:        {StatusDelivered},
 	StatusDelivered:    {},
 	StatusCancelled:    {},
+}
+
+func canTransition(from, to OrderStatus) bool {
+	for _, allowed := range validTransitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *service) PlaceOrder(ctx context.Context, req PlaceOrderRequest) (*Order, error) {
@@ -172,6 +187,9 @@ func (s *service) PlaceOrder(ctx context.Context, req PlaceOrderRequest) (*Order
 	}
 
 	if err := s.repo.CreateOrder(ctx, o); err != nil {
+		if isStockError(err) {
+			return nil, err
+		}
 		if req.IdempotencyKey != "" && strings.Contains(err.Error(), "duplicate key") {
 			if existing, lookupErr := s.repo.GetByIdempotencyKey(ctx, req.IdempotencyKey); lookupErr == nil {
 				if req.CustomerID != "" && (existing.CustomerID == nil || existing.CustomerID.String() != req.CustomerID) {
@@ -208,15 +226,7 @@ func (s *service) UpdateStatus(ctx context.Context, id string, req UpdateStatusR
 	}
 
 	newStatus := OrderStatus(strings.ToUpper(req.Status))
-	allowed := validTransitions[o.Status]
-	valid := false
-	for _, s := range allowed {
-		if s == newStatus {
-			valid = true
-			break
-		}
-	}
-	if !valid {
+	if !canTransition(o.Status, newStatus) {
 		return nil, fmt.Errorf("cannot transition order from %s to %s", o.Status, newStatus)
 	}
 

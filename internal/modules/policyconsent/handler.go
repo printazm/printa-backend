@@ -33,6 +33,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := h.service.GetStatus(r.Context(), middleware.GetUserID(r))
 	if err != nil {
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
 		respondError(w, http.StatusInternalServerError, "unable to load vendor policy status")
 		return
 	}

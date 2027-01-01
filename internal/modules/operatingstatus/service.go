@@ -10,6 +10,8 @@ type Service interface {
 	GetStatus(ctx context.Context, vendorID string) (*OperatingStatus, error)
 	RequestGrace(ctx context.Context, vendorID, userID string) (*GraceRequestResult, error)
 	DecideCompliance(ctx context.Context, vendorID, reviewerID string, req ComplianceDecisionRequest) (*Compliance, error)
+	// StaffVendorIDs lists the vendors whose stores a staff member works in.
+	StaffVendorIDs(ctx context.Context, userID string) ([]string, error)
 }
 
 type service struct {
@@ -58,7 +60,15 @@ func (s *service) DecideCompliance(ctx context.Context, vendorID, reviewerID str
 	return s.repo.UpdateCompliance(ctx, vendorID, reviewerID, status, req.Reason, s.now())
 }
 
+func (s *service) StaffVendorIDs(ctx context.Context, userID string) ([]string, error) {
+	return s.repo.StaffVendorIDs(ctx, userID)
+}
+
 func (s *service) getStatusAt(ctx context.Context, vendorID string, now time.Time) (*OperatingStatus, error) {
+	account, err := s.repo.GetAccountStanding(ctx, vendorID)
+	if err != nil {
+		return nil, err
+	}
 	compliance, err := s.repo.GetCompliance(ctx, vendorID)
 	if err != nil {
 		return nil, err
@@ -76,6 +86,7 @@ func (s *service) getStatusAt(ctx context.Context, vendorID string, now time.Tim
 		VendorID:        vendorID,
 		Operational:     true,
 		BlockingReasons: make([]BlockReason, 0, 2),
+		Account:         *account,
 		Compliance:      *compliance,
 		Subscription:    subscription,
 		GracePeriod:     grace,
@@ -83,6 +94,11 @@ func (s *service) getStatusAt(ctx context.Context, vendorID string, now time.Tim
 			Available: false,
 			Message:   "Subscription payment collection is not yet available in Printa. Contact support to arrange payment.",
 		},
+	}
+
+	if account.Status != "ACTIVE" {
+		status.Operational = false
+		status.BlockingReasons = append(status.BlockingReasons, BlockAccountSuspended)
 	}
 
 	switch compliance.Status {

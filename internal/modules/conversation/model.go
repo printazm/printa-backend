@@ -19,14 +19,29 @@ type Attachment struct {
 
 // Message is a durable in-app message belonging to an order conversation.
 type Message struct {
-	ID          uuid.UUID     `json:"id"`
-	OrderID     uuid.UUID     `json:"order_id"`
-	SenderID    uuid.UUID     `json:"sender_id"`
+	ID       uuid.UUID `json:"id"`
+	OrderID  uuid.UUID `json:"order_id"`
+	SenderID uuid.UUID `json:"sender_id"`
+	// SenderRole is the sender's side of the conversation: CUSTOMER, STORE or
+	// SUPPORT (a Printa administrator).
+	SenderRole  string        `json:"sender_role,omitempty"`
 	Body        string        `json:"body"`
 	Attachments []*Attachment `json:"attachments,omitempty"`
 	CreatedAt   time.Time     `json:"created_at"`
 	DeliveredAt time.Time     `json:"delivered_at"`
 	ReadAt      *time.Time    `json:"read_at,omitempty"`
+}
+
+// Summary describes one order conversation for a list view: the latest
+// message and how many messages the viewer has not read yet.
+type Summary struct {
+	OrderID            uuid.UUID `json:"order_id"`
+	LastMessage        string    `json:"last_message"`
+	LastSenderID       uuid.UUID `json:"last_sender_id"`
+	LastSenderRole     string    `json:"last_sender_role"`
+	LastMessageAt      time.Time `json:"last_message_at"`
+	LastHasAttachments bool      `json:"last_has_attachments"`
+	UnreadCount        int       `json:"unread_count"`
 }
 
 // SendMessageRequest creates a text message, an attachment message, or both.

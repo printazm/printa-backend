@@ -11,6 +11,7 @@ type Service interface {
 	CreateFeedback(ctx context.Context, requesterUserID string, requesterRole RequesterRole, req CreateFeedbackRequest) (*Record, error)
 	ListOwn(ctx context.Context, requesterUserID string, requesterRole RequesterRole) ([]Record, error)
 	ListByRole(ctx context.Context, requesterRole RequesterRole) ([]Record, error)
+	Update(ctx context.Context, id, adminID string, req UpdateRequest) (*Record, error)
 }
 
 type service struct{ repository Repository }
@@ -52,6 +53,17 @@ func (s *service) ListByRole(ctx context.Context, requesterRole RequesterRole) (
 	return s.repository.ListForRole(ctx, requesterRole)
 }
 
+func (s *service) Update(ctx context.Context, id, adminID string, req UpdateRequest) (*Record, error) {
+	status, reply := strings.ToUpper(strings.TrimSpace(req.Status)), strings.TrimSpace(req.Reply)
+	if status != "NEW" && status != "RESOLVED" && status != "CLOSED" {
+		return nil, fmt.Errorf("status must be NEW, RESOLVED or CLOSED")
+	}
+	if len(reply) > 5000 {
+		return nil, fmt.Errorf("reply must not exceed 5000 characters")
+	}
+	return s.repository.Update(ctx, id, adminID, status, reply)
+}
+
 func isAllowedRole(role RequesterRole) bool {
 	return role == RequesterRoleCustomer || role == RequesterRoleVendor
 }
@@ -60,7 +72,12 @@ func isFeedbackCategory(value string) bool {
 }
 func isSupportTopic(value string) bool {
 	switch value {
-	case "Account & Login Issues", "Payment & Billing", "Orders & Delivery", "Technical Problems", "Team Management", "Store Setup", "Other":
+	case "Account and sign-in", "Vendor onboarding and approval", "Store setup and permissions",
+		"Orders and print jobs", "POS and receipts", "Inventory", "Subscriptions and payments",
+		"Chat and notifications", "Technical problem", "Other":
+		return true
+	// Names used by earlier app versions.
+	case "Account & Login Issues", "Payment & Billing", "Orders & Delivery", "Technical Problems", "Team Management", "Store Setup":
 		return true
 	}
 	return false

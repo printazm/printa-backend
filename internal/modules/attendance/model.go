@@ -41,12 +41,19 @@ type ConfirmOwnerPINResetRequest struct {
 type ClockRequest struct {
 	UserID string `json:"user_id"`
 	PIN    string `json:"pin"`
+	// Action states what the person means to do. Asking for the state they are
+	// already in records nothing, so unlocking a store never clocks anyone out.
+	// Empty keeps the original toggle for older app versions.
+	Action EventType `json:"action,omitempty"`
 }
 
 // ClockResponse reports the persisted attendance transition without exposing sensitive hashes.
 type ClockResponse struct {
 	Event      AttendanceEvent `json:"event"`
 	NextAction EventType       `json:"next_action"`
+	// Unchanged is true when the person was already in the requested state;
+	// Event is then their existing record.
+	Unchanged bool `json:"unchanged"`
 }
 
 func isValidPIN(pin string) bool {

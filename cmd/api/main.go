@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/georgemunganga/printa-backend/internal/modules/commerce"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +39,7 @@ import (
 	"github.com/georgemunganga/printa-backend/internal/modules/user"
 	"github.com/georgemunganga/printa-backend/internal/modules/vendor"
 	"github.com/georgemunganga/printa-backend/internal/modules/wallet"
+	"github.com/georgemunganga/printa-backend/internal/notify"
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/joho/godotenv"
@@ -138,6 +140,10 @@ func main() {
 		comms.NewWhatsAppAdapter(),
 	)
 	notificationService := notification.NewService(notificationRepo)
+	notificationPreferences := notification.NewPreferencesStore(db)
+	// Order and chat events create in-app notifications and (when the user has
+	// email turned on) queue an email for the outbox worker.
+	notifier := notify.New(db, notificationService, notificationPreferences)
 	authService := auth.NewService(
 		userRepo,
 		userService,
@@ -209,20 +215,25 @@ func main() {
 		return err
 	}).RegisterRoutes(router)
 
+	// Accounts an administrator deactivates lose access immediately.
+	requireActiveAccount := appMiddleware.RequireActiveAccount(appMiddleware.AccountActiveFromDB(db))
+
 	// Account-owned customer actions remain available to every authenticated role.
 	// These handlers enforce ownership; they never grant vendor operational access.
 	router.Group(func(r chi.Router) {
 		r.Use(appMiddleware.Authenticate)
+		r.Use(requireActiveAccount)
 		paymentmethod.NewHandler(paymentMethodService).RegisterRoutes(r)
-		notification.NewHandler(notificationService).RegisterRoutes(r)
-		submission.NewHandler(submissionService).RegisterRoutes(r)
+		notification.NewHandler(notificationService).WithPreferences(notificationPreferences).RegisterRoutes(r)
+		submission.NewHandler(submissionService).WithNotifier(notifier).RegisterRoutes(r)
 		payment.NewHandler(paymentService, vendorService, orderService).RegisterCustomerRoutes(r)
-		conversation.NewHandler(conversationService, orderService, inventoryService, vendorService, assetHandler.Storage()).RegisterCustomerRoutes(r)
+		conversation.NewHandler(conversationService, orderService, inventoryService, vendorService, assetHandler.Storage()).WithNotifier(notifier).RegisterCustomerRoutes(r)
 	})
 
 	// ── PROTECTED ROUTES (JWT required) ─────────────────────
 	router.Group(func(r chi.Router) {
 		r.Use(appMiddleware.Authenticate)
+		r.Use(requireActiveAccount)
 		r.Use(policyconsent.RequireCurrentVendorConsent(policyConsentService))
 		r.Use(operatingstatus.RequireOperationalVendor(operatingStatusService, vendorService))
 
@@ -230,9 +241,9 @@ func main() {
 		user.NewHandler(userService).RegisterProtectedRoutes(r)
 
 		// Vendor management
-		vendor.NewHandler(vendorService, policyConsentService).RegisterRoutes(r)
+		vendor.NewHandler(vendorService, policyConsentService).WithNotifier(notifier).RegisterRoutes(r)
 		policyconsent.NewHandler(policyConsentService).RegisterRoutes(r)
-		operatingstatus.NewHandler(operatingStatusService, vendorService).RegisterRoutes(r)
+		operatingstatus.NewHandler(operatingStatusService, vendorService).WithNotifier(notifier).RegisterRoutes(r)
 		// Vendor-authenticated, ledger-derived wallet reporting only.
 		wallet.NewHandler(walletService, vendorService).RegisterRoutes(r)
 
@@ -244,14 +255,14 @@ func main() {
 		operatinghours.NewHandler(operatingHoursService, inventoryService, vendorService).RegisterRoutes(r)
 
 		// Orders
-		order.NewHandler(orderService, db, deliveryPricingService).RegisterRoutes(r)
+		order.NewHandler(orderService, db, deliveryPricingService).WithNotifier(notifier).RegisterRoutes(r)
 
 		// Customer delivery locations and vendor delivery zones
 		delivery.NewHandler(deliveryService).RegisterRoutes(r)
 		delivery.NewZoneHandler(zoneService, inventoryService, vendorService, deliveryPricingService).RegisterRoutes(r)
 
 		// Order-scoped in-app conversations
-		conversation.NewHandler(conversationService, orderService, inventoryService, vendorService, assetHandler.Storage()).RegisterRoutes(r)
+		conversation.NewHandler(conversationService, orderService, inventoryService, vendorService, assetHandler.Storage()).WithNotifier(notifier).RegisterRoutes(r)
 
 		// Customer-owned design assets
 		assetHandler.RegisterRoutes(r)
@@ -272,7 +283,8 @@ func main() {
 		billingHandler.RegisterRoutes(r)
 
 		// Admin platform management
-		admin.NewHandler(adminService).RegisterRoutes(r)
+		commerce.Register(r, db)
+		admin.NewHandler(adminService).WithNotifier(notifier).RegisterRoutes(r)
 		comms.NewHandler(commsService).RegisterRoutes(r)
 
 		// Payments (protected)

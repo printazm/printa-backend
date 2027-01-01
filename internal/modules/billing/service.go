@@ -238,8 +238,17 @@ func (s *service) CreateSubscription(ctx context.Context, req CreateSubscription
 		return nil, fmt.Errorf("tier_id is required")
 	}
 
+	vendorUUID, err := uuid.Parse(req.VendorID)
+	if err != nil {
+		return nil, fmt.Errorf("a valid vendor_id is required")
+	}
+	tierUUID, err := uuid.Parse(req.TierID)
+	if err != nil {
+		return nil, fmt.Errorf("a valid tier_id is required")
+	}
+
 	// Validate tier exists
-	_, _, err := s.repo.GetTierByID(ctx, req.TierID)
+	_, _, err = s.repo.GetTierByID(ctx, req.TierID)
 	if err != nil {
 		return nil, fmt.Errorf("tier not found: %w", err)
 	}
@@ -266,8 +275,8 @@ func (s *service) CreateSubscription(ctx context.Context, req CreateSubscription
 
 	sub := &VendorSubscription{
 		ID:                 uuid.New(),
-		VendorID:           uuid.MustParse(req.VendorID),
-		TierID:             uuid.MustParse(req.TierID),
+		VendorID:           vendorUUID,
+		TierID:             tierUUID,
 		Status:             SubActive,
 		BillingCycle:       cycle,
 		CurrentPeriodStart: now,

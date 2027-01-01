@@ -29,7 +29,7 @@ func (r *postgresRepository) CreateVendor(ctx context.Context, vendor *Vendor) e
 func (r *postgresRepository) GetVendorByOwnerID(ctx context.Context, ownerID string) (*Vendor, error) {
 	vendor := &Vendor{}
 	query := `
-		SELECT id, owner_id, tier_id, business_name, tax_id, created_at, updated_at
+		SELECT id, owner_id, tier_id, business_name, COALESCE(tax_id, ''), created_at, updated_at
 		FROM vendors
 		WHERE owner_id = $1
 	`
@@ -72,7 +72,7 @@ func (r *postgresRepository) EnsureVendorWithFirstStore(ctx context.Context, can
 
 	vendorRecord := &Vendor{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, owner_id, tier_id, business_name, tax_id, created_at, updated_at
+		SELECT id, owner_id, tier_id, business_name, COALESCE(tax_id, ''), created_at, updated_at
 		FROM vendors
 		WHERE owner_id = $1
 	`, candidate.OwnerID).Scan(

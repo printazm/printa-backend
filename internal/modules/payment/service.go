@@ -104,9 +104,24 @@ func (s *service) Initiate(ctx context.Context, req InitiatePaymentRequest) (*Pa
 		return nil, fmt.Errorf("invalid reference_id: %w", err)
 	}
 
+	// One payment per order: never take a second payment for something
+	// already paid, and reuse an open cash record instead of stacking
+	// duplicates (a double-clicked checkout used to create two).
+	refType := ReferenceType(strings.ToUpper(req.ReferenceType))
+	if existingTxs, err := s.repo.ListByReference(ctx, refType, refID.String()); err == nil {
+		for _, existing := range existingTxs {
+			if existing.Status == TxCompleted {
+				return existing, nil
+			}
+			if provider == ProviderCash && existing.Provider == ProviderCash && existing.Status == TxPending {
+				return existing, nil
+			}
+		}
+	}
+
 	tx := &PaymentTransaction{
 		ID:             uuid.New(),
-		ReferenceType:  ReferenceType(strings.ToUpper(req.ReferenceType)),
+		ReferenceType:  refType,
 		ReferenceID:    refID,
 		VendorID:       vendorID,
 		Provider:       provider,

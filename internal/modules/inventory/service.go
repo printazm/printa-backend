@@ -22,6 +22,7 @@ type Service interface {
 	// Staff operations
 	AddStaff(ctx context.Context, storeID, userID, role string) (*StoreStaff, error)
 	ListStaff(ctx context.Context, storeID string) ([]*StoreStaff, error)
+	ListStoresForMember(ctx context.Context, userID string) ([]*Store, error)
 	RemoveStaff(ctx context.Context, storeID, userID string) error
 	UpdateStaffRole(ctx context.Context, storeID, userID, role string) error
 
@@ -210,6 +211,10 @@ func (s *service) AddStaff(ctx context.Context, storeID, userID, role string) (*
 		return nil, err
 	}
 	return staff, nil
+}
+
+func (s *service) ListStoresForMember(ctx context.Context, userID string) ([]*Store, error) {
+	return s.staffRepo.ListStoresForMember(ctx, userID)
 }
 
 func (s *service) ListStaff(ctx context.Context, storeID string) ([]*StoreStaff, error) {

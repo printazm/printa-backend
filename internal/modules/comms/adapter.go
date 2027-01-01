@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/mail"
 	"net/smtp"
@@ -112,17 +113,27 @@ func (a *EmailAdapter) sendViaSMTP(msg Message) (string, error) {
 }
 
 func (a *EmailAdapter) buildSMTPMessage(msg Message, from string) string {
-	body := msg.Body
+	// Plain-text bodies carry text typed by users (chat messages, names), so
+	// they must never be labelled HTML: that would render their markup and
+	// links, and collapse the line breaks.
+	contentType, body := "text/plain", msg.Body
 	if msg.HTMLBody != "" {
-		body = msg.HTMLBody
+		contentType, body = "text/html", msg.HTMLBody
 	}
-	mime := "MIME-version: 1.0;\r\nContent-Type: text/html; charset=\"UTF-8\";\r\n\r\n"
-	return "To: " + msg.Recipient + "\r\n" +
-		"From: " + from + "\r\n" +
-		"Subject: " + msg.Subject + "\r\n" +
-		mime + body
+	return "To: " + headerValue(msg.Recipient) + "\r\n" +
+		"From: " + headerValue(from) + "\r\n" +
+		"Subject: " + mime.QEncoding.Encode("UTF-8", headerValue(msg.Subject)) + "\r\n" +
+		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: " + contentType + "; charset=\"UTF-8\"\r\n" +
+		"Content-Transfer-Encoding: 8bit\r\n\r\n" +
+		body
 }
 
+// headerValue keeps a value on one line so it cannot add headers of its own.
+func headerValue(value string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(value)
+}
 func (a *EmailAdapter) smtpAuth() smtp.Auth {
 	return smtp.PlainAuth("", a.SMTPUser, a.SMTPPass, a.SMTPHost)
 }
@@ -190,16 +201,22 @@ func NewSMSAdapter() *SMSAdapter {
 
 func (a *SMSAdapter) Channel() ChannelType { return ChannelSMS }
 
+func (a *SMSAdapter) twilioConfigured() bool {
+	return strings.TrimSpace(a.TwilioSID) != "" && strings.TrimSpace(a.TwilioToken) != "" && strings.TrimSpace(a.TwilioFrom) != ""
+}
+
+func (a *SMSAdapter) Configured() bool {
+	return a.twilioConfigured() || (strings.TrimSpace(a.ATAPIKey) != "" && strings.TrimSpace(a.ATUsername) != "")
+}
+
 func (a *SMSAdapter) Send(ctx context.Context, msg Message) (string, error) {
-	if a.TwilioSID != "" {
+	if !a.Configured() {
+		return "", errors.New("SMS provider is not configured")
+	}
+	if a.twilioConfigured() {
 		return a.sendViaTwilio(ctx, msg)
 	}
-	if a.ATAPIKey != "" {
-		return a.sendViaAfricasTalking(ctx, msg)
-	}
-	// Sandbox mode — log only
-	fmt.Printf("[SMS SANDBOX] To: %s | Body: %s\n", msg.Recipient, msg.Body)
-	return fmt.Sprintf("sms-sandbox-%d", time.Now().UnixNano()), nil
+	return a.sendViaAfricasTalking(ctx, msg)
 }
 
 func (a *SMSAdapter) sendViaAfricasTalking(ctx context.Context, msg Message) (string, error) {
@@ -224,13 +241,34 @@ func (a *SMSAdapter) sendViaAfricasTalking(ctx context.Context, msg Message) (st
 		return "", fmt.Errorf("africas talking: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("africas talking error %d: %s", resp.StatusCode, string(b))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("africas talking HTTP status %d", resp.StatusCode)
 	}
-	var result map[string]interface{}
-	json.NewDecoder(resp.Body).Decode(&result)
-	return fmt.Sprintf("at-%d", time.Now().UnixNano()), nil
+	var result struct {
+		SMSMessageData struct {
+			Recipients []struct {
+				StatusCode int
+				MessageID  string
+			}
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return "", errors.New("invalid africas talking response")
+	}
+	recipients := result.SMSMessageData.Recipients
+	if len(recipients) != 1 {
+		return "", errors.New("expected one africas talking recipient")
+	}
+	recipient := recipients[0]
+	switch recipient.StatusCode {
+	case 100, 101, 102:
+		if id := strings.TrimSpace(recipient.MessageID); id != "" {
+			return id, nil
+		}
+		return "", errors.New("missing africas talking message ID")
+	default:
+		return "", fmt.Errorf("africas talking rejected SMS (status %d)", recipient.StatusCode)
+	}
 }
 
 func (a *SMSAdapter) sendViaTwilio(ctx context.Context, msg Message) (string, error) {

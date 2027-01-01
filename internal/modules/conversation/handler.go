@@ -21,6 +21,18 @@ type Handler struct {
 	inventoryService inventory.Service
 	vendorService    vendor.Service
 	storage          assetstore.Storage
+	notifier         MessageNotifier
+}
+
+// MessageNotifier is told about each new message; it must not block.
+type MessageNotifier interface {
+	MessageSent(orderID, senderID, body string, attachments int)
+}
+
+// WithNotifier enables notifications for new messages.
+func (h *Handler) WithNotifier(n MessageNotifier) *Handler {
+	h.notifier = n
+	return h
 }
 
 func NewHandler(service Service, orderService order.Service, inventoryService inventory.Service, vendorService vendor.Service, storage assetstore.Storage) *Handler {
@@ -35,6 +47,7 @@ func NewHandler(service Service, orderService order.Service, inventoryService in
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Route("/api/v1/conversations", func(r chi.Router) {
+		r.Get("/stores/{store_id}/summaries", h.storeSummaries)
 		r.Get("/orders/{order_id}/messages", h.listMessages)
 		r.Post("/orders/{order_id}/messages", h.sendMessage)
 		r.Get("/orders/{order_id}/messages/{message_id}/attachments/{asset_id}", h.getAttachment)
@@ -44,6 +57,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 // The dedicated customer route checks ownership for every role before invoking
 // the shared handlers. A paused vendor can discuss their own purchases only.
 func (h *Handler) RegisterCustomerRoutes(r chi.Router) {
+	r.Get("/api/v1/customer/conversations/summaries", h.customerSummaries)
 	r.Route("/api/v1/customer/conversations/orders/{order_id}", func(r chi.Router) {
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +73,61 @@ func (h *Handler) RegisterCustomerRoutes(r chi.Router) {
 		r.Post("/messages", h.sendMessage)
 		r.Get("/messages/{message_id}/attachments/{asset_id}", h.getAttachment)
 	})
+}
+
+// customerSummaries lists the authenticated customer's conversations with the
+// last message and unread count (messages from stores not yet read).
+func (h *Handler) customerSummaries(w http.ResponseWriter, r *http.Request) {
+	summaries, err := h.service.CustomerSummaries(r.Context(), middleware.GetUserID(r))
+	if err != nil {
+		respond(w, http.StatusInternalServerError, map[string]string{"error": "unable to load conversations"})
+		return
+	}
+	respond(w, http.StatusOK, summaries)
+}
+
+// storeSummaries lists a store's conversations for its team, with unread
+// counts of customer messages.
+func (h *Handler) storeSummaries(w http.ResponseWriter, r *http.Request) {
+	storeID := chi.URLParam(r, "store_id")
+	if !h.requireStoreTeam(w, r, storeID) {
+		return
+	}
+	summaries, err := h.service.StoreSummaries(r.Context(), storeID)
+	if err != nil {
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
+		respond(w, http.StatusInternalServerError, map[string]string{"error": "unable to load conversations"})
+		return
+	}
+	respond(w, http.StatusOK, summaries)
+}
+
+func (h *Handler) requireStoreTeam(w http.ResponseWriter, r *http.Request, storeID string) bool {
+	store, err := h.inventoryService.GetStore(r.Context(), storeID)
+	if err != nil {
+		respond(w, http.StatusNotFound, map[string]string{"error": "store not found"})
+		return false
+	}
+	switch middleware.GetRole(r) {
+	case middleware.RoleAdmin:
+		return true
+	case middleware.RoleVendor:
+		if vendorProfile, err := h.vendorService.GetVendor(r.Context(), middleware.GetUserID(r)); err == nil && store.VendorID == vendorProfile.ID {
+			return true
+		}
+	case middleware.RoleStaff, middleware.RoleCashier:
+		if staff, err := h.inventoryService.ListStaff(r.Context(), storeID); err == nil {
+			for _, member := range staff {
+				if member.UserID.String() == middleware.GetUserID(r) && member.IsActive {
+					return true
+				}
+			}
+		}
+	}
+	respond(w, http.StatusForbidden, map[string]string{"error": "not authorized to access this store's conversations"})
+	return false
 }
 
 func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +170,9 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request) {
 		message.Attachments[index] = details
 	}
 	h.withAttachmentURLs(r, orderID, message)
+	if h.notifier != nil {
+		h.notifier.MessageSent(orderID, middleware.GetUserID(r), message.Body, len(message.Attachments))
+	}
 	respond(w, http.StatusCreated, message)
 }
 

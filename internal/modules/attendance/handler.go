@@ -87,9 +87,13 @@ func (h *Handler) clock(w http.ResponseWriter, r *http.Request) {
 	if !h.canClock(w, r, storeID, req.UserID) {
 		return
 	}
-	result, err := h.service.Clock(r.Context(), storeID, req.UserID, req.PIN, middleware.GetUserID(r))
+	result, err := h.service.Clock(r.Context(), storeID, req.UserID, req.PIN, middleware.GetUserID(r), req.Action)
 	if err != nil {
 		handleServiceError(w, err)
+		return
+	}
+	if result.Unchanged {
+		respond(w, http.StatusOK, result)
 		return
 	}
 	respond(w, http.StatusCreated, result)

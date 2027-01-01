@@ -30,9 +30,15 @@ const (
 
 // Order represents a customer's print order at a store.
 type Order struct {
-	ID                 uuid.UUID       `json:"id"`
-	StoreID            uuid.UUID       `json:"store_id"`
-	CustomerID         *uuid.UUID      `json:"customer_id,omitempty"` // nil for walk-in POS orders
+	ID         uuid.UUID  `json:"id"`
+	StoreID    uuid.UUID  `json:"store_id"`
+	CustomerID *uuid.UUID `json:"customer_id,omitempty"` // nil for walk-in POS orders
+	// CustomerName is the customer's name (or email when no name is set), so
+	// the store can see who an order and its chat belong to. Read-only.
+	CustomerName string `json:"customer_name,omitempty"`
+	// StoreName lets customers and administrators see the shop even when it is
+	// no longer listed on the storefront. Read-only.
+	StoreName          string          `json:"store_name,omitempty"`
 	OrderNumber        string          `json:"order_number"`
 	Status             OrderStatus     `json:"status"`
 	Channel            OrderChannel    `json:"channel"`

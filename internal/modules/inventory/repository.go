@@ -18,6 +18,7 @@ type StoreStaffRepository interface {
 	UpdateStaffRole(ctx context.Context, storeID, userID, role string) error
 	ListStaff(ctx context.Context, storeID string) ([]*StoreStaff, error)
 	RemoveStaff(ctx context.Context, storeID, userID string) error
+	ListStoresForMember(ctx context.Context, userID string) ([]*Store, error)
 }
 
 // ProductRepository defines vendor store product data storage.

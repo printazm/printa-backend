@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/georgemunganga/printa-backend/internal/trading"
 	"github.com/google/uuid"
 )
 
 type Repository interface {
+	GetAccountStanding(ctx context.Context, vendorID string) (*AccountStanding, error)
+	StaffVendorIDs(ctx context.Context, userID string) ([]string, error)
 	GetCompliance(ctx context.Context, vendorID string) (*Compliance, error)
 	GetSubscription(ctx context.Context, vendorID string) (*Subscription, error)
 	GetActiveGrace(ctx context.Context, vendorID string, now time.Time) (*GracePeriod, error)
@@ -24,6 +27,36 @@ type postgresRepository struct {
 
 func NewPostgresRepository(db *sql.DB) Repository {
 	return &postgresRepository{db: db}
+}
+
+func (r *postgresRepository) GetAccountStanding(ctx context.Context, vendorID string) (*AccountStanding, error) {
+	standing := &AccountStanding{}
+	err := r.db.QueryRowContext(ctx, `SELECT status, COALESCE(status_reason, '') FROM vendors WHERE id = $1`, vendorID).
+		Scan(&standing.Status, &standing.Reason)
+	if err != nil {
+		return nil, fmt.Errorf("get vendor account standing: %w", err)
+	}
+	return standing, nil
+}
+
+func (r *postgresRepository) StaffVendorIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT s.vendor_id FROM store_staff ss
+		JOIN stores s ON s.id = ss.store_id
+		WHERE ss.user_id = $1`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list staff vendors: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *postgresRepository) GetCompliance(ctx context.Context, vendorID string) (*Compliance, error) {
@@ -61,7 +94,13 @@ func (r *postgresRepository) UpdateCompliance(ctx context.Context, vendorID, rev
 	var submittedAt time.Time
 	var reviewedAt sql.NullTime
 	var persistedReason sql.NullString
-	err = r.db.QueryRowContext(ctx, `
+	// The decision and its audit entry are saved together or not at all.
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("start compliance decision: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = tx.QueryRowContext(ctx, `
 		UPDATE vendor_compliance_reviews
 		SET status = $1, reviewed_at = $2, reviewed_by = $3,
 			decision_reason = NULLIF($4, ''), updated_at = $2
@@ -73,6 +112,18 @@ func (r *postgresRepository) UpdateCompliance(ctx context.Context, vendorID, rev
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update compliance review: %w", err)
+	}
+	details := "status=" + persistedStatus
+	if reason != "" {
+		details += " " + reason
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO admin_audit_logs (admin_id, action, target_type, target_id, details)
+		VALUES ($1, 'DECIDE_VENDOR_COMPLIANCE', 'vendor', $2, $3)`, reviewerUUID, vendorUUID, details); err != nil {
+		return nil, fmt.Errorf("audit compliance decision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit compliance decision: %w", err)
 	}
 	result := &Compliance{Status: ComplianceStatus(persistedStatus), SubmittedAt: submittedAt, DecisionReason: persistedReason.String}
 	if reviewedAt.Valid {
@@ -87,7 +138,7 @@ func (r *postgresRepository) GetSubscription(ctx context.Context, vendorID strin
 	var periodEnd time.Time
 	var trialEndsAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, status, current_period_end, trial_ends_at
+		SELECT id, `+trading.SubscriptionStatus("vendor_subscriptions")+`, current_period_end, trial_ends_at
 		FROM vendor_subscriptions
 		WHERE vendor_id = $1`, vendorID).Scan(&id, &status, &periodEnd, &trialEndsAt)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -38,8 +38,13 @@ func (r *tierPostgresRepository) GetTierByName(ctx context.Context, name string)
 	query := `
 		SELECT id, name, monthly_price, features, created_at, updated_at
 		FROM vendor_tiers
-		WHERE name = $1
+		WHERE UPPER(name) = UPPER($1)
+		ORDER BY name
+		LIMIT 1
 	`
+	// Case-insensitive: migration 000039 renamed CORE/PRO/ENTERPRISE to
+	// Core/Pro/Enterprise, which broke exact-match lookups of "CORE" and made
+	// every vendor onboarding fail with "sql: no rows in result set".
 	err := r.db.QueryRowContext(ctx, query, name).Scan(
 		&tier.ID,
 		&tier.Name,

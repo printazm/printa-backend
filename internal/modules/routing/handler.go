@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/georgemunganga/printa-backend/internal/middleware"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 // Handler exposes routing HTTP endpoints.
@@ -15,6 +17,9 @@ func NewHandler(service Service) *Handler { return &Handler{service: service} }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Route("/api/v1/routing", func(r chi.Router) {
+		// Rules and assignments affect every store on the platform.
+		r.Use(middleware.RequireRole(middleware.RoleAdmin))
+
 		// Order routing
 		r.Post("/route", h.routeOrder)                              // POST   /api/v1/routing/route
 		r.Get("/decisions/order/{order_id}", h.getDecision)         // GET    /api/v1/routing/decisions/order/{id}
@@ -33,6 +38,10 @@ func (h *Handler) routeOrder(w http.ResponseWriter, r *http.Request) {
 	var req RouteOrderRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := uuid.Parse(req.OrderID); err != nil {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "a valid order_id is required"})
 		return
 	}
 	decision, err := h.service.RouteOrder(r.Context(), req)

@@ -7,11 +7,21 @@ import (
 )
 
 type fakeRepository struct {
+	account      *AccountStanding
 	compliance   *Compliance
 	subscription *Subscription
 	activeGrace  *GracePeriod
 	graceCreated bool
 }
+
+func (f *fakeRepository) GetAccountStanding(context.Context, string) (*AccountStanding, error) {
+	if f.account == nil {
+		return &AccountStanding{Status: "ACTIVE"}, nil
+	}
+	return f.account, nil
+}
+
+func (f *fakeRepository) StaffVendorIDs(context.Context, string) ([]string, error) { return nil, nil }
 
 func (f *fakeRepository) GetCompliance(context.Context, string) (*Compliance, error) {
 	return f.compliance, nil
@@ -55,6 +65,27 @@ func TestPendingComplianceAlwaysBlocksVendorOperations(t *testing.T) {
 	}
 	if len(status.BlockingReasons) != 2 || status.BlockingReasons[0] != BlockCompliancePending || status.BlockingReasons[1] != BlockSubscriptionAbsent {
 		t.Fatalf("unexpected blocking reasons: %#v", status.BlockingReasons)
+	}
+}
+
+func TestSuspendedAccountBlocksAnOtherwiseHealthyVendor(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	repo := &fakeRepository{
+		account:      &AccountStanding{Status: "SUSPENDED", Reason: "Repeated complaints"},
+		compliance:   &Compliance{Status: ComplianceApproved},
+		subscription: &Subscription{ID: "sub", Status: SubscriptionActive, CurrentPeriodEnd: now.AddDate(0, 1, 0)},
+	}
+	service := NewService(repo).(*service)
+	service.now = func() time.Time { return now }
+	status, err := service.GetStatus(context.Background(), "vendor-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Operational || len(status.BlockingReasons) != 1 || status.BlockingReasons[0] != BlockAccountSuspended {
+		t.Fatalf("suspension must be the only block, got %#v", status)
+	}
+	if status.Account.Reason != "Repeated complaints" {
+		t.Fatal("the vendor must be able to read why")
 	}
 }
 

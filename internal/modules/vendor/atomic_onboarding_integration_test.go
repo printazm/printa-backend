@@ -77,6 +77,26 @@ func TestOnboardVendorWithFirstStoreAtomicity(t *testing.T) {
 		}
 	})
 
+	t.Run("nullable tax ID preserves profile and first store on retry", func(t *testing.T) {
+		owner := createVendorUser(t)
+		store := FirstStoreInput{Name: "First", Address: "Test Road", City: "Lusaka", Country: "Zambia"}
+		initial, err := service.OnboardVendorWithFirstStore(ctx, owner, "Test Vendor", "", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.ExecContext(ctx, "UPDATE vendors SET tax_id=NULL WHERE id=$1", initial.ID); err != nil {
+			t.Fatal(err)
+		}
+		profile, err := service.GetVendor(ctx, owner)
+		if err != nil || profile.ID != initial.ID || profile.TaxID != "" {
+			t.Fatalf("lookup: %+v %v", profile, err)
+		}
+		retry, err := service.OnboardVendorWithFirstStore(ctx, owner, "Test Vendor", "", store)
+		if err != nil || retry.ID != initial.ID || retry.FirstStore == nil || retry.FirstStore.ID != initial.FirstStore.ID {
+			t.Fatalf("retry: %+v %v", retry, err)
+		}
+	})
+
 	t.Run("rolls back vendor when the first store cannot be inserted", func(t *testing.T) {
 		ownerID := createVendorUser(t)
 		_, err := service.OnboardVendorWithFirstStore(ctx, ownerID, "Rollback Print Studio", "", FirstStoreInput{

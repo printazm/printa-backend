@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/georgemunganga/printa-backend/internal/trading"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -68,11 +70,15 @@ func (r *storePostgres) ListStoresByVendor(ctx context.Context, vendorID string)
 	return stores, nil
 }
 
+// vendorMayTrade limits the public storefront to vendors who can accept orders.
+// Expects the stores table aliased as s.
+var vendorMayTrade = trading.MayTrade("s.vendor_id")
+
 func (r *storePostgres) ListActiveStores(ctx context.Context, platformProductID string) ([]*Store, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT s.id,s.vendor_id,s.name,COALESCE(s.description, ''),COALESCE(s.address, ''),COALESCE(s.city, ''),s.country,COALESCE(s.phone, ''),COALESCE(s.email, ''),s.latitude,s.longitude,s.is_active,s.created_at,s.updated_at
 		FROM stores s
-		WHERE s.is_active=true
+		WHERE s.is_active=true AND `+vendorMayTrade+`
 		  AND (
 		    NULLIF($1, '') IS NULL
 		    OR EXISTS (
@@ -150,11 +156,68 @@ type staffPostgres struct{ db *sql.DB }
 
 func NewStoreStaffPostgresRepository(db *sql.DB) StoreStaffRepository { return &staffPostgres{db: db} }
 
+// AddStaff records the membership and, in the same transaction, upgrades a
+// plain CUSTOMER account to the matching operational role. Access checks key
+// off the account role in the login token, so without this a staff member who
+// signed in with their own account was refused everything (orders, chat,
+// stores). Accounts that already hold another role (e.g. a VENDOR who also
+// works a shift elsewhere) are left unchanged. The new role takes effect at
+// the staff member's next sign-in.
 func (r *staffPostgres) AddStaff(ctx context.Context, staff *StoreStaff) error {
-	_, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO store_staff (id,store_id,user_id,role) VALUES ($1,$2,$3,$4)`,
-		staff.ID, staff.StoreID, staff.UserID, staff.Role)
-	return err
+		staff.ID, staff.StoreID, staff.UserID, staff.Role); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE users SET role = $1::user_role, updated_at = NOW()
+WHERE id = $2 AND role = 'CUSTOMER'::user_role`, accountRoleForStaff(staff.Role), staff.UserID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// accountRoleForStaff maps a store membership role to the account role used
+// by API authorization (there is no MANAGER account role).
+func accountRoleForStaff(storeRole string) string {
+	if strings.EqualFold(storeRole, "CASHIER") {
+		return "CASHIER"
+	}
+	return "STAFF"
+}
+
+// ListStoresForMember returns the active stores where the user is an active
+// staff member, so staff can select their store in the vendor portal.
+func (r *staffPostgres) ListStoresForMember(ctx context.Context, userID string) ([]*Store, error) {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT s.id,s.vendor_id,s.name,COALESCE(s.description, ''),COALESCE(s.address, ''),COALESCE(s.city, ''),s.country,COALESCE(s.phone, ''),COALESCE(s.email, ''),s.latitude,s.longitude,s.is_active,s.created_at,s.updated_at
+		FROM stores s JOIN store_staff ss ON ss.store_id = s.id
+		WHERE ss.user_id=$1 AND s.is_active=true
+		ORDER BY s.created_at DESC`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var stores []*Store
+	for rows.Next() {
+		s := &Store{}
+		if err := rows.Scan(&s.ID, &s.VendorID, &s.Name, &s.Description, &s.Address,
+			&s.City, &s.Country, &s.Phone, &s.Email, &s.Latitude, &s.Longitude, &s.IsActive,
+			&s.CreatedAt, &s.UpdatedAt); err != nil {
+			return nil, err
+		}
+		stores = append(stores, s)
+	}
+	return stores, rows.Err()
 }
 
 func (r *staffPostgres) UpdateStaffRole(ctx context.Context, storeID, userID, role string) error {
@@ -295,7 +358,7 @@ func (r *productPostgres) ListAvailableStorefrontProducts(ctx context.Context, s
 		FROM vendor_store_products vsp
 		JOIN platform_products pp ON pp.id = vsp.platform_product_id
 		JOIN stores s ON s.id = vsp.store_id
-		WHERE vsp.store_id=$1 AND s.is_active=true AND vsp.is_available=true
+		WHERE vsp.store_id=$1 AND s.is_active=true AND `+vendorMayTrade+` AND vsp.is_available=true
 		  AND vsp.stock_quantity > 0 AND pp.is_active=true
 		  AND COALESCE(pp.attributes->>'inventory_source', 'printa') <> 'custom'
 		  AND COALESCE(pp.attributes->>'is_online_enabled', 'true') <> 'false'
@@ -329,7 +392,7 @@ func (r *productPostgres) ListAvailableStorefrontCatalog(ctx context.Context) ([
 		FROM platform_products pp
 		JOIN vendor_store_products vsp ON vsp.platform_product_id = pp.id
 		JOIN stores s ON s.id = vsp.store_id
-		WHERE pp.is_active=true AND s.is_active=true AND vsp.is_available=true
+		WHERE pp.is_active=true AND s.is_active=true AND `+vendorMayTrade+` AND vsp.is_available=true
 		  AND vsp.stock_quantity > 0
 		  AND COALESCE(pp.attributes->>'inventory_source', 'printa') <> 'custom'
 		  AND COALESCE(pp.attributes->>'is_online_enabled', 'true') <> 'false'

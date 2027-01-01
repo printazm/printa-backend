@@ -197,6 +197,18 @@ func (h *Handler) listStores(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		vendorID = currentVendorID
+	case middleware.RoleStaff, middleware.RoleCashier:
+		// Staff see only the stores they are assigned to.
+		stores, err := h.service.ListStoresForMember(r.Context(), middleware.GetUserID(r))
+		if err != nil {
+			respond(w, http.StatusInternalServerError, map[string]string{"error": "unable to load assigned stores"})
+			return
+		}
+		if stores == nil {
+			stores = make([]*Store, 0)
+		}
+		respond(w, http.StatusOK, stores)
+		return
 	default:
 		respond(w, http.StatusForbidden, map[string]string{"error": "insufficient permissions"})
 		return
@@ -393,6 +405,9 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 
 	products, err := h.service.ListProducts(r.Context(), storeID)
 	if err != nil {
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
 		respond(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

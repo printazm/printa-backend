@@ -16,6 +16,9 @@ func RequireCurrentVendorConsent(service Service) func(http.Handler) http.Handle
 			}
 			accepted, err := service.HasRequiredAcceptance(r.Context(), middleware.GetUserID(r))
 			if err != nil {
+				if middleware.ClientDisconnected(w, r) {
+					return
+				}
 				respondError(w, http.StatusInternalServerError, "unable to verify required vendor policy acceptance")
 				return
 			}

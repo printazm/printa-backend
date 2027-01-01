@@ -69,7 +69,7 @@ func (s *service) GoogleAuthURL(ctx context.Context, req OAuthStartRequest) (str
 		return "", errors.New("OAuth repository is not configured")
 	}
 	clientID := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_CLIENT_ID"))
-	if clientID == "" {
+	if clientID == "" || strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET")) == "" {
 		return "", errors.New("Google OAuth is not configured")
 	}
 	callbackURL := googleCallbackURL()
@@ -104,28 +104,44 @@ func (s *service) GoogleAuthURL(ctx context.Context, req OAuthStartRequest) (str
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + q.Encode(), nil
 }
 
+// HandleGoogleCallback completes the OAuth code exchange. Once the state has
+// been consumed, every failure still returns the frontend RedirectURI so the
+// handler can send the user back to the app with a readable error instead of
+// leaving them on a raw JSON response on the API domain.
 func (s *service) HandleGoogleCallback(ctx context.Context, code, state string) (*OAuthCallbackResponse, error) {
-	if strings.TrimSpace(code) == "" || strings.TrimSpace(state) == "" {
+	if strings.TrimSpace(state) == "" {
 		return nil, errors.New("code and state are required")
+	}
+	if s.oauthRepo == nil {
+		return nil, errors.New("OAuth repository is not configured")
 	}
 	oauthState, err := s.oauthRepo.ConsumeState(ctx, state)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errors.New("Google sign-in session was not found, please try again")
+		}
 		return nil, err
+	}
+	fail := func(err error) (*OAuthCallbackResponse, error) {
+		return &OAuthCallbackResponse{RedirectURI: oauthState.RedirectURI}, err
+	}
+	if strings.TrimSpace(code) == "" {
+		return fail(errors.New("Google sign-in was cancelled"))
 	}
 
 	accessToken, err := exchangeGoogleCode(ctx, code)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	profile, err := fetchGoogleProfile(ctx, accessToken)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if profile.Sub == "" || profile.Email == "" {
-		return nil, errors.New("Google profile is missing required identity fields")
+		return fail(errors.New("Google profile is missing required identity fields"))
 	}
 	if !profile.EmailVerified {
-		return nil, errors.New("Google email is not verified")
+		return fail(errors.New("Google email is not verified"))
 	}
 
 	u, err := s.oauthRepo.GetUserByIdentity(ctx, "google", profile.Sub)
@@ -156,15 +172,15 @@ func (s *service) HandleGoogleCallback(ctx context.Context, code, state string) 
 		u, err = s.applyOAuthRoleIntent(ctx, u, oauthState.Role)
 	}
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if !u.IsActive {
-		return nil, errors.New("account is deactivated")
+		return fail(errors.New("account is deactivated"))
 	}
 
 	token, err := appMiddleware.GenerateToken(u.ID.String(), u.Email, appMiddleware.Role(u.Role))
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	return &OAuthCallbackResponse{Token: token, TokenType: "Bearer", RedirectURI: oauthState.RedirectURI}, nil
 }
@@ -336,6 +352,10 @@ func (s *service) VerifyOTP(ctx context.Context, req OTPVerifyRequest) (*OTPVeri
 	if err != nil {
 		return nil, err
 	}
+	if !u.IsActive {
+		// Deactivated after the code was sent.
+		return nil, errors.New("account is deactivated")
+	}
 
 	token, err := appMiddleware.GenerateToken(u.ID.String(), u.Email, appMiddleware.Role(u.Role))
 	if err != nil {
@@ -479,11 +499,7 @@ func hashOTP(challengeID, code string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func smsOTPConfigured() bool {
-	hasAfricasTalkingKey := os.Getenv("AFRICASTALKING_API_KEY") != "" || os.Getenv("AT_API_KEY") != ""
-	hasAfricasTalkingUsername := os.Getenv("AFRICASTALKING_USERNAME") != "" || os.Getenv("AT_USERNAME") != ""
-	return (hasAfricasTalkingKey && hasAfricasTalkingUsername) || os.Getenv("TWILIO_SID") != ""
-}
+func smsOTPConfigured() bool { return comms.NewSMSAdapter().Configured() }
 
 type googleTokenResponse struct {
 	AccessToken string `json:"access_token"`
@@ -564,7 +580,7 @@ func googleCallbackURL() string {
 	if v := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_REDIRECT_URL")); v != "" {
 		return v
 	}
-	return "https://api.printa.co.zm/api/v1/auth/google/callback"
+	return "https://api.printa.cloud/auth/google/callback"
 }
 
 func resolveOAuthRedirectURI(requested string) (string, error) {
@@ -585,6 +601,40 @@ func resolveOAuthRedirectURI(requested string) (string, error) {
 		}
 	}
 	return "", errors.New("frontend redirect URI is not allowed")
+}
+
+// trustedOAuthErrorRedirect reports whether a frontend redirect URI may receive
+// an error fragment when OAuth cannot even start. It never trusts an arbitrary
+// URI: either the configured allowlist matches, or (with no allowlist) the
+// host is a Printa domain or a local development host.
+func trustedOAuthErrorRedirect(requested string) (string, bool) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		requested = strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_FRONTEND_REDIRECT_URL"))
+	}
+	if requested == "" {
+		return "", false
+	}
+	if allowed := splitCSV(os.Getenv("GOOGLE_OAUTH_ALLOWED_REDIRECTS")); len(allowed) > 0 {
+		for _, candidate := range allowed {
+			if requested == candidate {
+				return requested, true
+			}
+		}
+		return "", false
+	}
+	parsed, err := url.Parse(requested)
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch {
+	case parsed.Scheme == "https" && (host == "printa.co.zm" || strings.HasSuffix(host, ".printa.co.zm") || host == "printa.cloud" || strings.HasSuffix(host, ".printa.cloud")):
+		return requested, true
+	case parsed.Scheme == "http" && (host == "localhost" || host == "127.0.0.1"):
+		return requested, true
+	}
+	return "", false
 }
 
 func normalizeOAuthRole(role, redirectURI string) (string, error) {

@@ -21,7 +21,7 @@ type Repository interface {
 	CreatePINReset(ctx context.Context, reset *PINResetRecord) error
 	ConsumePINResetAndSetOwnerPIN(ctx context.Context, tokenHash, pinHash string, now time.Time) error
 	GetPINHash(ctx context.Context, storeID, userID string) (string, error)
-	GetLastEventType(ctx context.Context, storeID, userID string) (*EventType, error)
+	GetLastEvent(ctx context.Context, storeID, userID string) (*AttendanceEvent, error)
 	CreateEvent(ctx context.Context, event *AttendanceEvent) error
 	ListRecent(ctx context.Context, storeID string, limit int) ([]*AttendanceEvent, error)
 }
@@ -165,25 +165,27 @@ func (r *postgresRepository) GetPINHash(ctx context.Context, storeID, userID str
 	return pinHash.String, nil
 }
 
-func (r *postgresRepository) GetLastEventType(ctx context.Context, storeID, userID string) (*EventType, error) {
+func (r *postgresRepository) GetLastEvent(ctx context.Context, storeID, userID string) (*AttendanceEvent, error) {
 	storeUUID, userUUID, err := parseIDs(storeID, userID)
 	if err != nil {
 		return nil, err
 	}
-	var eventType EventType
+	event := &AttendanceEvent{}
 	err = r.db.QueryRowContext(ctx, `
-		SELECT event_type
+		SELECT id, store_id, user_id, event_type, occurred_at, created_by, created_at
 		FROM store_attendance_events
 		WHERE store_id = $1 AND user_id = $2
 		ORDER BY occurred_at DESC, created_at DESC
-		LIMIT 1`, storeUUID, userUUID).Scan(&eventType)
+		LIMIT 1`, storeUUID, userUUID).Scan(
+		&event.ID, &event.StoreID, &event.UserID, &event.EventType,
+		&event.OccurredAt, &event.CreatedBy, &event.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &eventType, nil
+	return event, nil
 }
 
 func (r *postgresRepository) CreateEvent(ctx context.Context, event *AttendanceEvent) error {

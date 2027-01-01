@@ -12,6 +12,8 @@ type Service interface {
 	Send(ctx context.Context, orderID, senderID, body string, assetIDStrings []string) (*Message, error)
 	List(ctx context.Context, orderID, readerID string) ([]*Message, error)
 	GetAttachment(ctx context.Context, orderID, messageID, assetID string) (*Attachment, error)
+	CustomerSummaries(ctx context.Context, customerID string) ([]*Summary, error)
+	StoreSummaries(ctx context.Context, storeID string) ([]*Summary, error)
 }
 
 type service struct {
@@ -80,4 +82,12 @@ func (s *service) List(ctx context.Context, orderID, readerID string) ([]*Messag
 
 func (s *service) GetAttachment(ctx context.Context, orderID, messageID, assetID string) (*Attachment, error) {
 	return s.repo.GetAttachment(ctx, orderID, messageID, assetID)
+}
+
+func (s *service) CustomerSummaries(ctx context.Context, customerID string) ([]*Summary, error) {
+	return s.repo.Summaries(ctx, customerID, "")
+}
+
+func (s *service) StoreSummaries(ctx context.Context, storeID string) ([]*Summary, error) {
+	return s.repo.Summaries(ctx, "", storeID)
 }

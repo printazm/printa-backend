@@ -16,15 +16,17 @@ type Repository interface {
 	CountActiveAdministrators(ctx context.Context) (int, error)
 
 	// Vendor management
-	ListVendors(ctx context.Context, status, search string, limit, offset int) ([]AdminVendor, int, error)
+	ListVendors(ctx context.Context, filter VendorFilter, limit, offset int) ([]AdminVendor, int, error)
 	GetVendor(ctx context.Context, id string) (*AdminVendor, error)
-	UpdateVendorStatus(ctx context.Context, id, status string) (*AdminVendor, error)
+	UpdateVendorStatus(ctx context.Context, id, status, reason string) (*AdminVendor, error)
 
 	// Order management
-	ListOrders(ctx context.Context, status string, limit, offset int) ([]AdminOrder, int, error)
+	ListOrders(ctx context.Context, status, search string, limit, offset int) ([]AdminOrder, int, error)
 	GetOrder(ctx context.Context, id string) (*AdminOrder, error)
 
 	// Subscription management
+	// ActivateSubscription saves the plan and its audit entry together.
+	ActivateSubscription(ctx context.Context, adminID, vendorID string, req ActivateSubscriptionRequest) (*AdminVendor, error)
 	ListSubscriptions(ctx context.Context, status string, limit, offset int) ([]AdminSubscription, int, error)
 
 	// Audit log

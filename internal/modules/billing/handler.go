@@ -167,7 +167,8 @@ func (h *Handler) createSubscription(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if !h.bindVendorRequest(w, r, &req.VendorID) {
+	// Vendors subscribe through a paid checkout.
+	if !h.requireAdmin(w, r) {
 		return
 	}
 	sub, err := h.service.CreateSubscription(r.Context(), req)
@@ -200,7 +201,8 @@ func (h *Handler) getSubscription(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) changeTier(w http.ResponseWriter, r *http.Request) {
 	vendorID := chi.URLParam(r, "vendor_id")
-	if !h.requireVendorAccess(w, r, vendorID) {
+	// Plans differ in price, so vendors change plan through a paid checkout.
+	if !h.requireAdmin(w, r) {
 		return
 	}
 	var req ChangeTierRequest

@@ -5,6 +5,7 @@ import "time"
 type BlockReason string
 
 const (
+	BlockAccountSuspended   BlockReason = "ACCOUNT_SUSPENDED"
 	BlockCompliancePending  BlockReason = "COMPLIANCE_APPROVAL_REQUIRED"
 	BlockComplianceRejected BlockReason = "COMPLIANCE_APPROVAL_REJECTED"
 	BlockSubscriptionDue    BlockReason = "SUBSCRIPTION_PAYMENT_DUE"
@@ -37,6 +38,13 @@ type Compliance struct {
 	DecisionReason string           `json:"decision_reason,omitempty"`
 }
 
+// AccountStanding is the platform administrator's decision about the account:
+// ACTIVE, SUSPENDED or BANNED. Reason is written for the vendor to read.
+type AccountStanding struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type Subscription struct {
 	ID               string             `json:"id"`
 	Status           SubscriptionStatus `json:"status"`
@@ -57,14 +65,15 @@ type PaymentAction struct {
 }
 
 type OperatingStatus struct {
-	VendorID        string        `json:"vendor_id"`
-	Operational     bool          `json:"operational"`
-	BlockingReasons []BlockReason `json:"blocking_reasons"`
-	Compliance      Compliance    `json:"compliance"`
-	Subscription    *Subscription `json:"subscription,omitempty"`
-	GracePeriod     *GracePeriod  `json:"grace_period,omitempty"`
-	GraceEligible   bool          `json:"grace_eligible"`
-	Payment         PaymentAction `json:"payment"`
+	VendorID        string          `json:"vendor_id"`
+	Operational     bool            `json:"operational"`
+	BlockingReasons []BlockReason   `json:"blocking_reasons"`
+	Account         AccountStanding `json:"account"`
+	Compliance      Compliance      `json:"compliance"`
+	Subscription    *Subscription   `json:"subscription,omitempty"`
+	GracePeriod     *GracePeriod    `json:"grace_period,omitempty"`
+	GraceEligible   bool            `json:"grace_eligible"`
+	Payment         PaymentAction   `json:"payment"`
 }
 
 type GraceRequestResult struct {

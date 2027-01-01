@@ -12,8 +12,8 @@ func (r *deliveryTotalRepository) CreateOrder(_ context.Context, order *Order) e
 	r.created = order
 	return nil
 }
-func (*deliveryTotalRepository) GetProductPrice(context.Context, string, string) (float64, bool, error) {
-	return 100, true, nil
+func (*deliveryTotalRepository) GetStoreProduct(context.Context, string, string) (*StoreProduct, error) {
+	return &StoreProduct{Name: "A4", Price: 100, Available: true, Stock: 10}, nil
 }
 func (*deliveryTotalRepository) GetOrderByID(context.Context, string) (*Order, error) {
 	return nil, sql.ErrNoRows

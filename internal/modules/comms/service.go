@@ -128,12 +128,18 @@ func (s *commsService) SendEvent(ctx context.Context, event notification.Event) 
 		if recipient == "" {
 			continue // no contact info for this channel — skip silently
 		}
+		body := event.Body
+		// Email can carry a longer body (e.g. with a link back into the app)
+		// than the short in-app notification text.
+		if ch == ChannelEmail && event.Metadata["email_body"] != "" {
+			body = event.Metadata["email_body"]
+		}
 		req := SendRequest{
 			Channel:     ch,
 			Recipient:   recipient,
 			RecipientID: event.RecipientID,
 			Subject:     event.Title,
-			Body:        event.Body,
+			Body:        body,
 		}
 		result, err := s.Send(ctx, req)
 		if err != nil {

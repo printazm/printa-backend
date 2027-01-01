@@ -9,15 +9,23 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-type Handler struct{ svc Service }
+type Handler struct {
+	svc   Service
+	prefs *PreferencesStore
+}
 
 func NewHandler(svc Service) *Handler { return &Handler{svc: svc} }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Route("/api/v1/notifications", func(r chi.Router) {
-		// Recipient-scoped — any authenticated user can access their own notifications
+		// Recipient-scoped â€” any authenticated user can access their own notifications
 		r.Get("/", h.listNotifications)
 		r.Get("/unread-count", h.getUnreadCount)
+		if h.prefs != nil {
+			// Registered before /{id} so "preferences" is not parsed as an ID.
+			r.Get("/preferences", h.getPreferences)
+			r.Put("/preferences", h.savePreferences)
+		}
 		r.Post("/mark-all-read", h.markAllRead)
 		r.Get("/{id}", h.getNotification)
 		r.Post("/{id}/read", h.markRead)
@@ -98,7 +106,10 @@ func (h *Handler) getUnreadCount(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := h.svc.GetUnreadCount(r.Context(), recipientID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		if appMiddleware.ClientDisconnected(w, r) {
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "unable to load unread count")
 		return
 	}
 	writeJSON(w, http.StatusOK, UnreadCount{RecipientID: recipientID, Count: count})
@@ -109,7 +120,8 @@ func (h *Handler) getNotification(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	n, err := h.svc.GetByID(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		// Never echo database errors (e.g. invalid UUID syntax) to clients.
+		writeError(w, http.StatusNotFound, "notification not found")
 		return
 	}
 	// Ensure users can only read their own notifications

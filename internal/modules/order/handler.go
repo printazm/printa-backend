@@ -3,7 +3,9 @@ package order
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -14,13 +16,27 @@ import (
 
 // Handler exposes order HTTP endpoints.
 type Handler struct {
-	service Service
-	db      *sql.DB
-	pricing delivery.PricingService
+	service  Service
+	db       *sql.DB
+	pricing  delivery.PricingService
+	notifier Notifier
+}
+
+// Notifier is told about order events; implementations must not block.
+type Notifier interface {
+	OrderPlaced(orderID string)
+	OrderStatusChanged(orderID, status, actorID string)
+	OrderCancelled(orderID, actorID string)
 }
 
 func NewHandler(service Service, db *sql.DB, pricing delivery.PricingService) *Handler {
 	return &Handler{service: service, db: db, pricing: pricing}
+}
+
+// WithNotifier enables order notifications (new order, status, cancellation).
+func (h *Handler) WithNotifier(n Notifier) *Handler {
+	h.notifier = n
+	return h
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
@@ -74,10 +90,10 @@ func (h *Handler) quoteOrder(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "fulfilment method must be pickup or delivery"})
 		return
 	}
-	quote, err := h.service.Quote(r.Context(), req.StoreID, req.Items, req.Discount, fee, distance)
+	quote, err := h.service.Quote(r.Context(), req.StoreID, req.Items, 0, fee, distance)
 	if err != nil {
 		code := http.StatusBadRequest
-		if strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "not found") {
+		if isStockError(err) || strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "not found") {
 			code = http.StatusUnprocessableEntity
 		}
 		respond(w, code, map[string]string{"error": err.Error()})
@@ -99,6 +115,9 @@ func (h *Handler) placeOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.EqualFold(req.Channel, "ONLINE") || middleware.GetRole(r) == middleware.RoleCustomer {
 		req.CustomerID = middleware.GetUserID(r)
+		req.Channel = string(ChannelOnline)
+		// Only the store may discount a sale; a buyer cannot set their own price.
+		req.Discount = 0
 		if err := h.validateCustomerAssets(r, req); err != nil {
 			respond(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
@@ -107,18 +126,25 @@ func (h *Handler) placeOrder(w http.ResponseWriter, r *http.Request) {
 			respond(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
 		}
+	} else if !h.requireStoreReadAccess(w, r, req.StoreID) {
+		// POS/KIOSK orders are created by the store itself; a vendor or staff
+		// account must not be able to ring up sales in another store.
+		return
 	}
 	o, err := h.service.PlaceOrder(r.Context(), req)
 	if err != nil {
 		code := http.StatusInternalServerError
 		msg := err.Error()
-		if strings.Contains(msg, "unavailable") || strings.Contains(msg, "not found in this store") {
+		if isStockError(err) || strings.Contains(msg, "unavailable") || strings.Contains(msg, "not found in this store") {
 			code = http.StatusUnprocessableEntity
-		} else if strings.Contains(msg, "required") || strings.Contains(msg, "invalid") || strings.Contains(msg, "at least one") {
+		} else if strings.Contains(msg, "required") || strings.Contains(msg, "invalid") || strings.Contains(msg, "at least one") || strings.Contains(msg, "must be") {
 			code = http.StatusBadRequest
 		}
 		respond(w, code, map[string]string{"error": msg})
 		return
+	}
+	if h.notifier != nil {
+		h.notifier.OrderPlaced(o.ID.String())
 	}
 	respond(w, http.StatusCreated, o)
 }
@@ -222,7 +248,9 @@ func (h *Handler) validateCustomerDelivery(r *http.Request, req *PlaceOrderReque
 	var snapshot canonicalCustomerDelivery
 	if strings.TrimSpace(input.LocationID) == "" {
 		snapshot = canonicalCustomerDelivery{
-			Method: "delivery", Label: "Current location", RecipientName: strings.TrimSpace(input.RecipientName),
+			// A one-time address may be searched or GPS-based; "Delivery address"
+			// is accurate for both (the old "Current location" was not).
+			Method: "delivery", Label: "Delivery address", RecipientName: strings.TrimSpace(input.RecipientName),
 			RecipientPhone: strings.TrimSpace(input.RecipientPhone), AddressLine1: strings.TrimSpace(input.AddressLine1),
 			AddressLine2: strings.TrimSpace(input.AddressLine2), City: strings.TrimSpace(input.City), Country: strings.TrimSpace(input.Country),
 			Latitude: input.Latitude, Longitude: input.Longitude,
@@ -326,6 +354,15 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	existing, err := h.service.GetOrder(r.Context(), id)
+	if err != nil {
+		respond(w, http.StatusNotFound, map[string]string{"error": "order not found"})
+		return
+	}
+	// Status changes are store operations: never the customer, never another store.
+	if !h.requireOrderAccess(w, r, existing, false) {
+		return
+	}
 	o, err := h.service.UpdateStatus(r.Context(), id, req)
 	if err != nil {
 		code := http.StatusInternalServerError
@@ -336,6 +373,9 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, code, map[string]string{"error": err.Error()})
 		return
+	}
+	if h.notifier != nil {
+		h.notifier.OrderStatusChanged(o.ID.String(), string(o.Status), middleware.GetUserID(r))
 	}
 	respond(w, http.StatusOK, o)
 }
@@ -352,13 +392,24 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.service.CancelOrder(r.Context(), id); err != nil {
 		code := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "only PENDING") {
+		if strings.Contains(err.Error(), "only PENDING") || strings.Contains(err.Error(), "cannot transition") {
 			code = http.StatusUnprocessableEntity
 		} else if strings.Contains(err.Error(), "not found") {
 			code = http.StatusNotFound
 		}
 		respond(w, code, map[string]string{"error": err.Error()})
 		return
+	}
+	if middleware.GetRole(r) == middleware.RoleAdmin {
+		if _, err := h.db.ExecContext(r.Context(), `
+			INSERT INTO admin_audit_logs (admin_id, action, target_type, target_id, details)
+			VALUES ($1, 'CANCEL_ORDER', 'order', $2, $3)`, middleware.GetUserID(r), id, "order="+o.OrderNumber); err != nil {
+			// The order is already cancelled; report the missing audit entry.
+			log.Printf("audit admin cancellation of order %s: %v", id, err)
+		}
+	}
+	if h.notifier != nil {
+		h.notifier.OrderCancelled(id, middleware.GetUserID(r))
 	}
 	respond(w, http.StatusOK, map[string]string{"status": "order cancelled"})
 }
@@ -371,6 +422,9 @@ func (h *Handler) listStoreOrders(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	orders, err := h.service.ListStoreOrders(r.Context(), storeID, status)
 	if err != nil {
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
 		respond(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -432,15 +486,34 @@ func (h *Handler) listCustomerOrders(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, orders)
 }
 
-func (h *Handler) requireCustomerOrderAccess(w http.ResponseWriter, r *http.Request, o *Order) bool {
-	if middleware.GetRole(r) != middleware.RoleCustomer {
+// requireOrderAccess authorizes access to a single order. The customer who
+// placed it may read (and cancel) it whatever their role; otherwise the caller
+// must operate the order's store (owning vendor, its staff, or an admin).
+// Previously only CUSTOMER-role callers were checked, so any vendor or staff
+// account could read, cancel, or advance another store's orders.
+func (h *Handler) requireOrderAccess(w http.ResponseWriter, r *http.Request, o *Order, allowOwningCustomer bool) bool {
+	isOwningCustomer := o.CustomerID != nil && o.CustomerID.String() == middleware.GetUserID(r)
+	if allowOwningCustomer && isOwningCustomer {
 		return true
 	}
-	if o.CustomerID == nil || o.CustomerID.String() != middleware.GetUserID(r) {
-		respond(w, http.StatusForbidden, map[string]string{"error": "order does not belong to authenticated customer"})
+	if middleware.GetRole(r) == middleware.RoleCustomer {
+		message := "order does not belong to authenticated customer"
+		if isOwningCustomer {
+			message = "only the store can change an order's status"
+		}
+		respond(w, http.StatusForbidden, map[string]string{"error": message})
 		return false
 	}
-	return true
+	return h.requireStoreReadAccess(w, r, o.StoreID.String())
+}
+
+func (h *Handler) requireCustomerOrderAccess(w http.ResponseWriter, r *http.Request, o *Order) bool {
+	return h.requireOrderAccess(w, r, o, true)
+}
+
+func isStockError(err error) bool {
+	var stock *StockError
+	return errors.As(err, &stock)
 }
 
 func respond(w http.ResponseWriter, status int, body interface{}) {

@@ -4,6 +4,7 @@ import (
 "encoding/json"
 "net/http"
 
+"github.com/georgemunganga/printa-backend/internal/middleware"
 "github.com/go-chi/chi/v5"
 )
 
@@ -15,9 +16,10 @@ func NewHandler(service Service) *Handler { return &Handler{service: service} }
 func (h *Handler) RegisterRoutes(r chi.Router) {
 r.Route("/api/v1/catalog", func(r chi.Router) {
 r.Get("/products", h.listProducts)
-r.Post("/products", h.createProduct)
+// Vendors add their own custom items; only administrators touch shared ones.
+r.With(middleware.RequireRole(middleware.RoleAdmin, middleware.RoleVendor)).Post("/products", h.createProduct)
 r.Get("/products/{id}", h.getProduct)
-r.Put("/products/{id}", h.updateProduct)
+r.With(middleware.RequireRole(middleware.RoleAdmin)).Put("/products/{id}", h.updateProduct)
 })
 }
 
@@ -37,6 +39,18 @@ var req CreateProductRequest
 if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 http.Error(w, err.Error(), http.StatusBadRequest)
 return
+}
+if middleware.GetRole(r) != middleware.RoleAdmin {
+// Custom items never join the shared storefront catalogue.
+attributes := map[string]interface{}{}
+if len(req.Attributes) > 0 {
+if err := json.Unmarshal(req.Attributes, &attributes); err != nil || attributes == nil {
+respond(w, http.StatusBadRequest, map[string]string{"error": "attributes must be a JSON object"})
+return
+}
+}
+attributes["inventory_source"] = "custom"
+req.Attributes, _ = json.Marshal(attributes)
 }
 p, err := h.service.CreateProduct(r.Context(), req)
 if err != nil {

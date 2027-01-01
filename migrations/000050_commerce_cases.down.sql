@@ -1,0 +1,1 @@
+DROP TABLE commerce_events, commerce_cases;

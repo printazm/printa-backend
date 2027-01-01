@@ -376,7 +376,7 @@ paths:
       tags: [Catalog]
       summary: Create a platform print product
       description: Administrator capability.
-      x-required-roles: [ADMIN]
+      x-required-roles: [VENDOR, ADMIN]
       requestBody:
         required: true
         content:
@@ -793,6 +793,7 @@ paths:
     post:
       tags: [Orders]
       summary: Place an order
+      description: Takes the ordered quantities out of the store's stock. Cancelling the order returns them.
       requestBody:
         required: true
         content:
@@ -866,6 +867,7 @@ paths:
     post:
       tags: [Routing]
       summary: Route an order to the best eligible store
+      x-required-roles: [ADMIN]
       requestBody:
         required: true
         content:
@@ -880,6 +882,7 @@ paths:
     get:
       tags: [Routing]
       summary: Get a routing decision for an order
+      x-required-roles: [ADMIN]
       responses:
         '200': { $ref: '#/components/responses/ObjectResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -889,6 +892,7 @@ paths:
     post:
       tags: [Routing]
       summary: Manually override a routing decision
+      x-required-roles: [ADMIN]
       requestBody:
         required: true
         content:
@@ -903,6 +907,7 @@ paths:
     get:
       tags: [Routing]
       summary: List routing decisions for a store
+      x-required-roles: [ADMIN]
       responses:
         '200': { $ref: '#/components/responses/ArrayResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -910,6 +915,7 @@ paths:
     get:
       tags: [Routing]
       summary: List routing rules
+      x-required-roles: [ADMIN]
       responses:
         '200': { $ref: '#/components/responses/ArrayResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1113,6 +1119,7 @@ paths:
     post:
       tags: [Billing]
       summary: Create a vendor subscription
+      x-required-roles: [ADMIN]
       requestBody:
         required: true
         content:
@@ -1136,6 +1143,7 @@ paths:
     patch:
       tags: [Billing]
       summary: Change a vendor subscription tier
+      x-required-roles: [ADMIN]
       requestBody:
         required: true
         content:
@@ -1436,6 +1444,73 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/admin/vendors/{id}/subscription:
+    parameters: [ { $ref: '#/components/parameters/ID' } ]
+    post:
+      tags: [Administration]
+      summary: Activate or extend a plan paid for outside checkout (audited; the vendor is notified)
+      x-required-roles: [ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tier_id, months, note]
+              properties:
+                tier_id: { type: string, format: uuid }
+                months: { type: integer, minimum: 1, maximum: 24 }
+                note: { type: string, description: Payment reference or reason }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/admin/vendors/{id}/compliance:
+    parameters: [ { $ref: '#/components/parameters/ID' } ]
+    patch:
+      tags: [Administration]
+      summary: Approve or reject a vendor (audited; the vendor is notified)
+      x-required-roles: [ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [APPROVED, REJECTED] }
+                reason: { type: string, description: Required when rejecting }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/submissions/{id}:
+    parameters: [ { $ref: '#/components/parameters/ID' } ]
+    patch:
+      tags: [Administration]
+      summary: Answer, resolve or reopen a support request or feedback
+      x-required-roles: [ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [NEW, RESOLVED, CLOSED] }
+                reply: { type: string, maxLength: 5000, description: Shown to the requester }
+      responses:
+        '200': { $ref: '#/components/responses/ObjectResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/admin/orders:
     get:
       tags: [Administration]
@@ -2496,6 +2571,7 @@ components:
       required: [status]
       properties:
         status: { type: string, enum: [ACTIVE, SUSPENDED, BANNED] }
+        reason: { type: string, maxLength: 1000, description: Required unless reactivating; shown to the vendor }
     NotificationCreate:
       type: object
       required: [recipient_id, type, title, body]

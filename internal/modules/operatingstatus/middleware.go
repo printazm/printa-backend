@@ -11,21 +11,49 @@ import (
 func RequireOperationalVendor(service Service, vendorService vendor.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if middleware.GetRole(r) != middleware.RoleVendor || operatingStatusExemptRequest(r) {
+			if operatingStatusExemptRequest(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			vendorProfile, err := vendorService.GetVendor(r.Context(), middleware.GetUserID(r))
-			if err != nil {
-				respondJSON(w, http.StatusForbidden, map[string]string{"error": "authenticated vendor profile is required"})
-				return
+			var vendorIDs []string
+			switch middleware.GetRole(r) {
+			case middleware.RoleVendor:
+				vendorProfile, err := vendorService.GetVendor(r.Context(), middleware.GetUserID(r))
+				if err != nil {
+					respondJSON(w, http.StatusForbidden, map[string]string{"error": "authenticated vendor profile is required"})
+					return
+				}
+				vendorIDs = []string{vendorProfile.ID.String()}
+			case middleware.RoleStaff, middleware.RoleCashier:
+				// Staff work under the vendor's pause too; otherwise a suspended
+				// shop could keep trading through a staff login.
+				ids, err := service.StaffVendorIDs(r.Context(), middleware.GetUserID(r))
+				if err != nil {
+					if middleware.ClientDisconnected(w, r) {
+						return
+					}
+					respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to verify vendor operating status"})
+					return
+				}
+				vendorIDs = ids
 			}
-			status, err := service.GetStatus(r.Context(), vendorProfile.ID.String())
-			if err != nil {
-				respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to verify vendor operating status"})
-				return
+			// Someone working for several vendors keeps access while any is open.
+			var status *OperatingStatus
+			for _, vendorID := range vendorIDs {
+				current, err := service.GetStatus(r.Context(), vendorID)
+				if err != nil {
+					if middleware.ClientDisconnected(w, r) {
+						return
+					}
+					respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to verify vendor operating status"})
+					return
+				}
+				status = current
+				if current.Operational {
+					break
+				}
 			}
-			if !status.Operational {
+			if status != nil && !status.Operational {
 				respondJSON(w, http.StatusLocked, struct {
 					*OperatingStatus
 					Code    string `json:"code"`

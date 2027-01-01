@@ -27,6 +27,7 @@ func (h *Handler) RegisterRoutes(router *chi.Mux) {
 	router.Post("/api/v1/auth/otp/verify", h.verifyOTP)
 	router.Get("/api/v1/auth/google/start", h.googleStart)
 	router.Get("/api/v1/auth/google/callback", h.googleCallback)
+	router.Get("/auth/google/callback", h.googleCallback)
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +99,12 @@ func (h *Handler) googleStart(w http.ResponseWriter, r *http.Request) {
 		Mode:        r.URL.Query().Get("mode"),
 	})
 	if err != nil {
+		// The browser navigated here from the app; send it back with a readable
+		// error rather than stranding the user on a JSON page on the API domain.
+		if redirectURI, ok := trustedOAuthErrorRedirect(r.URL.Query().Get("redirect_uri")); ok {
+			redirectWithError(w, r, redirectURI, err.Error())
+			return
+		}
 		respond(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -105,19 +112,16 @@ func (h *Handler) googleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
+	code := r.URL.Query().Get("code")
 	if oauthErr := r.URL.Query().Get("error"); oauthErr != "" {
-		respond(w, http.StatusUnauthorized, map[string]string{"error": oauthErr})
-		return
+		// Consume the state anyway so the user is returned to the app that
+		// started the flow (e.g. after pressing Cancel on Google's screen).
+		code = ""
 	}
-	resp, err := h.service.HandleGoogleCallback(r.Context(), r.URL.Query().Get("code"), r.URL.Query().Get("state"))
+	resp, err := h.service.HandleGoogleCallback(r.Context(), code, r.URL.Query().Get("state"))
 	if err != nil {
 		if resp != nil && resp.RedirectURI != "" {
-			redirectURL, parseErr := url.Parse(resp.RedirectURI)
-			if parseErr == nil {
-				fragment := url.Values{}
-				fragment.Set("error", err.Error())
-				redirectURL.Fragment = fragment.Encode()
-				http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+			if redirectWithError(w, r, resp.RedirectURI, err.Error()) {
 				return
 			}
 		}
@@ -134,6 +138,18 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 	fragment.Set("token_type", resp.TokenType)
 	redirectURL.Fragment = fragment.Encode()
 	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+}
+
+func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, message string) bool {
+	redirectURL, err := url.Parse(redirectURI)
+	if err != nil {
+		return false
+	}
+	fragment := url.Values{}
+	fragment.Set("error", message)
+	redirectURL.Fragment = fragment.Encode()
+	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+	return true
 }
 
 func respond(w http.ResponseWriter, status int, body interface{}) {

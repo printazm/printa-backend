@@ -24,15 +24,16 @@ type Service interface {
 	UpdateAdministratorStatus(ctx context.Context, adminID, targetID string, request UpdateAdministratorStatusRequest) (*AdminUser, error)
 
 	// Vendors
-	ListVendors(ctx context.Context, status, search string, page, pageSize int) ([]AdminVendor, int, error)
+	ListVendors(ctx context.Context, filter VendorFilter, page, pageSize int) ([]AdminVendor, int, error)
 	GetVendor(ctx context.Context, id string) (*AdminVendor, error)
-	UpdateVendorStatus(ctx context.Context, adminID, vendorID, status string) (*AdminVendor, error)
+	UpdateVendorStatus(ctx context.Context, adminID, vendorID string, request UpdateVendorStatusRequest) (*AdminVendor, error)
 
 	// Orders
-	ListOrders(ctx context.Context, status string, page, pageSize int) ([]AdminOrder, int, error)
+	ListOrders(ctx context.Context, status, search string, page, pageSize int) ([]AdminOrder, int, error)
 	GetOrder(ctx context.Context, id string) (*AdminOrder, error)
 
 	// Subscriptions
+	ActivateSubscription(ctx context.Context, adminID, vendorID string, req ActivateSubscriptionRequest) (*AdminVendor, error)
 	ListSubscriptions(ctx context.Context, status string, page, pageSize int) ([]AdminSubscription, int, error)
 
 	// Audit
@@ -186,7 +187,7 @@ func (s *service) UpdateAdministratorStatus(ctx context.Context, adminID, target
 
 // ── Vendors ───────────────────────────────────────────────────────────────────
 
-func (s *service) ListVendors(ctx context.Context, status, search string, page, pageSize int) ([]AdminVendor, int, error) {
+func (s *service) ListVendors(ctx context.Context, filter VendorFilter, page, pageSize int) ([]AdminVendor, int, error) {
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
@@ -194,19 +195,28 @@ func (s *service) ListVendors(ctx context.Context, status, search string, page, 
 		page = 1
 	}
 	offset := (page - 1) * pageSize
-	return s.repo.ListVendors(ctx, status, search, pageSize, offset)
+	return s.repo.ListVendors(ctx, filter, pageSize, offset)
 }
 
 func (s *service) GetVendor(ctx context.Context, id string) (*AdminVendor, error) {
 	return s.repo.GetVendor(ctx, id)
 }
 
-func (s *service) UpdateVendorStatus(ctx context.Context, adminID, vendorID, status string) (*AdminVendor, error) {
+func (s *service) UpdateVendorStatus(ctx context.Context, adminID, vendorID string, request UpdateVendorStatusRequest) (*AdminVendor, error) {
+	status, reason := strings.ToUpper(strings.TrimSpace(request.Status)), strings.TrimSpace(request.Reason)
 	validStatuses := map[string]bool{"ACTIVE": true, "SUSPENDED": true, "BANNED": true}
 	if !validStatuses[status] {
 		return nil, fmt.Errorf("invalid vendor status: %s — must be ACTIVE, SUSPENDED, or BANNED", status)
 	}
-	vendor, err := s.repo.UpdateVendorStatus(ctx, vendorID, status)
+	if status == "ACTIVE" {
+		reason = ""
+	} else if reason == "" {
+		return nil, fmt.Errorf("invalid request: a reason is required when suspending or banning a vendor")
+	}
+	if len(reason) > 1000 {
+		return nil, fmt.Errorf("invalid request: the reason must not exceed 1000 characters")
+	}
+	vendor, err := s.repo.UpdateVendorStatus(ctx, vendorID, status, reason)
 	if err != nil {
 		return nil, err
 	}
@@ -215,14 +225,14 @@ func (s *service) UpdateVendorStatus(ctx context.Context, adminID, vendorID, sta
 		Action:     "UPDATE_VENDOR_STATUS",
 		TargetType: "vendor",
 		TargetID:   vendorID,
-		Details:    fmt.Sprintf("status=%s", status),
+		Details:    strings.TrimSpace(fmt.Sprintf("status=%s %s", status, reason)),
 	})
 	return vendor, nil
 }
 
 // ── Orders ────────────────────────────────────────────────────────────────────
 
-func (s *service) ListOrders(ctx context.Context, status string, page, pageSize int) ([]AdminOrder, int, error) {
+func (s *service) ListOrders(ctx context.Context, status, search string, page, pageSize int) ([]AdminOrder, int, error) {
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
@@ -230,7 +240,7 @@ func (s *service) ListOrders(ctx context.Context, status string, page, pageSize 
 		page = 1
 	}
 	offset := (page - 1) * pageSize
-	return s.repo.ListOrders(ctx, status, pageSize, offset)
+	return s.repo.ListOrders(ctx, status, search, pageSize, offset)
 }
 
 func (s *service) GetOrder(ctx context.Context, id string) (*AdminOrder, error) {
@@ -238,6 +248,20 @@ func (s *service) GetOrder(ctx context.Context, id string) (*AdminOrder, error) 
 }
 
 // ── Subscriptions ─────────────────────────────────────────────────────────────
+
+func (s *service) ActivateSubscription(ctx context.Context, adminID, vendorID string, req ActivateSubscriptionRequest) (*AdminVendor, error) {
+	req.Note = strings.TrimSpace(req.Note)
+	if _, err := uuid.Parse(req.TierID); err != nil {
+		return nil, fmt.Errorf("invalid request: choose a plan")
+	}
+	if req.Months < 1 || req.Months > 24 {
+		return nil, fmt.Errorf("invalid request: months must be between 1 and 24")
+	}
+	if req.Note == "" || len(req.Note) > 1000 {
+		return nil, fmt.Errorf("invalid request: a note of up to 1000 characters is required")
+	}
+	return s.repo.ActivateSubscription(ctx, adminID, vendorID, req)
+}
 
 func (s *service) ListSubscriptions(ctx context.Context, status string, page, pageSize int) ([]AdminSubscription, int, error) {
 	if pageSize <= 0 || pageSize > 100 {

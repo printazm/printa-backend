@@ -2,6 +2,8 @@ package vendor
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -26,6 +28,8 @@ func NewService(vendorRepo Repository, tierRepo TierRepository) Service {
 func (s *service) OnboardVendor(ctx context.Context, ownerID, businessName, taxID string) (*Vendor, error) {
 	if existing, err := s.vendorRepo.GetVendorByOwnerID(ctx, ownerID); err == nil {
 		return existing, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
 
 	coreTier, err := s.tierRepo.GetTierByName(ctx, "CORE")

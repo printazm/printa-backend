@@ -245,7 +245,8 @@ func (h *Handler) authorizedAssetOwner(r *http.Request, assetID string) (string,
 					)
 				)
 				  AND ss.user_id = $2
-				  AND COALESCE(ss.is_active, TRUE)
+				  -- store_staff has no is_active column (this used to fail
+				  -- every staff artwork request); membership is the check.
 			)`, assetID, userID).Scan(&allowed)
 		if err != nil {
 			return "", err

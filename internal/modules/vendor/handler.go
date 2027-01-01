@@ -1,7 +1,9 @@
 package vendor
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -13,6 +15,19 @@ import (
 type Handler struct {
 	service        Service
 	consentService policyconsent.Service
+	notifier       OnboardingNotifier
+}
+
+// OnboardingNotifier tells administrators a business awaits approval; it must
+// not block.
+type OnboardingNotifier interface {
+	VendorSubmitted(vendorID string)
+}
+
+// WithNotifier enables administrator notifications for new vendors.
+func (h *Handler) WithNotifier(n OnboardingNotifier) *Handler {
+	h.notifier = n
+	return h
 }
 
 func NewHandler(service Service, consentService policyconsent.Service) *Handler {
@@ -89,6 +104,9 @@ func (h *Handler) onboardVendor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.notifier != nil {
+		h.notifier.VendorSubmitted(vendorRecord.ID.String())
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(vendorRecord)
@@ -110,7 +128,14 @@ func (h *Handler) getVendor(w http.ResponseWriter, r *http.Request) {
 
 	vendorRecord, err := h.service.GetVendor(r.Context(), ownerID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "vendor profile not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "unable to load vendor profile", http.StatusInternalServerError)
+		}
 		return
 	}
 

@@ -6,21 +6,26 @@ import "time"
 type Type string
 
 const (
-	TypeOrderPlaced        Type = "ORDER_PLACED"
-	TypeOrderStatusChanged Type = "ORDER_STATUS_CHANGED"
-	TypeOrderCancelled     Type = "ORDER_CANCELLED"
-	TypePaymentReceived    Type = "PAYMENT_RECEIVED"
-	TypePaymentFailed      Type = "PAYMENT_FAILED"
-	TypePaymentRefunded    Type = "PAYMENT_REFUNDED"
-	TypeProductionJobReady Type = "PRODUCTION_JOB_READY"
-	TypeProductionComplete Type = "PRODUCTION_COMPLETE"
-	TypeSubscriptionExpiry Type = "SUBSCRIPTION_EXPIRY"
+	TypeOrderPlaced         Type = "ORDER_PLACED"
+	TypeOrderStatusChanged  Type = "ORDER_STATUS_CHANGED"
+	TypeOrderCancelled      Type = "ORDER_CANCELLED"
+	TypeNewMessage          Type = "NEW_MESSAGE"
+	TypePaymentReceived     Type = "PAYMENT_RECEIVED"
+	TypePaymentFailed       Type = "PAYMENT_FAILED"
+	TypePaymentRefunded     Type = "PAYMENT_REFUNDED"
+	TypeProductionJobReady  Type = "PRODUCTION_JOB_READY"
+	TypeProductionComplete  Type = "PRODUCTION_COMPLETE"
+	TypeSubscriptionExpiry  Type = "SUBSCRIPTION_EXPIRY"
 	TypeSubscriptionRenewed Type = "SUBSCRIPTION_RENEWED"
-	TypeInvoiceGenerated   Type = "INVOICE_GENERATED"
-	TypeInvoiceDue         Type = "INVOICE_DUE"
-	TypeVendorSuspended    Type = "VENDOR_SUSPENDED"
-	TypeSystemAlert        Type = "SYSTEM_ALERT"
-	TypeCustom             Type = "CUSTOM"
+	TypeInvoiceGenerated    Type = "INVOICE_GENERATED"
+	TypeInvoiceDue          Type = "INVOICE_DUE"
+	TypeVendorSuspended     Type = "VENDOR_SUSPENDED"
+	TypeVendorVerified      Type = "VENDOR_VERIFIED"
+	TypeVendorReview        Type = "VENDOR_REVIEW"
+	TypeSupportRequest      Type = "SUPPORT_REQUEST"
+	TypeSupportReply        Type = "SUPPORT_REPLY"
+	TypeSystemAlert         Type = "SYSTEM_ALERT"
+	TypeCustom              Type = "CUSTOM"
 )
 
 // Status tracks the lifecycle of a notification.
@@ -44,17 +49,17 @@ const (
 
 // Notification is the core domain entity stored in the database.
 type Notification struct {
-	ID         string            `json:"id"`
-	RecipientID string           `json:"recipient_id"`          // user UUID
-	Type       Type              `json:"type"`
-	Title      string            `json:"title"`
-	Body       string            `json:"body"`
-	Status     Status            `json:"status"`
-	Priority   Priority          `json:"priority"`
-	Metadata   map[string]string `json:"metadata,omitempty"`    // e.g. {"order_id": "...", "store_id": "..."}
-	ReadAt     *time.Time        `json:"read_at,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	ID          string            `json:"id"`
+	RecipientID string            `json:"recipient_id"` // user UUID
+	Type        Type              `json:"type"`
+	Title       string            `json:"title"`
+	Body        string            `json:"body"`
+	Status      Status            `json:"status"`
+	Priority    Priority          `json:"priority"`
+	Metadata    map[string]string `json:"metadata,omitempty"` // e.g. {"order_id": "...", "store_id": "..."}
+	ReadAt      *time.Time        `json:"read_at,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
 // CreateRequest is the input for creating a new notification.

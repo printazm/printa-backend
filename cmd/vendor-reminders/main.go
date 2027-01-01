@@ -97,7 +97,7 @@ func dueCandidates(ctx context.Context, db *sql.DB, now time.Time) ([]reminderCa
 		JOIN vendor_subscriptions s ON s.vendor_id = v.id
 		LEFT JOIN vendor_subscription_grace_periods g
 		  ON g.vendor_id = v.id AND g.status = 'ACTIVE' AND g.ends_at > $1
-		WHERE s.status = 'PAST_DUE'
+		WHERE s.status IN ('ACTIVE', 'PAST_DUE')
 		  AND s.current_period_end < $1
 		  AND NULLIF(trim(COALESCE(u.email, '')), '') IS NOT NULL`, now)
 	if err != nil {

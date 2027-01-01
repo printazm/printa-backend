@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/georgemunganga/printa-backend/internal/trading"
 	"github.com/google/uuid"
 )
 
@@ -117,6 +118,7 @@ func (r *postgresRepo) GetStoreCandidates(ctx context.Context, orderID string) (
 		JOIN vendor_store_products vsp ON vsp.store_id = s.id AND vsp.is_available = TRUE
 		JOIN order_items oi ON oi.vendor_store_product_id = vsp.id
 		JOIN orders o ON o.id = oi.order_id AND o.id = $1
+		WHERE s.is_active AND `+trading.MayTrade("s.vendor_id")+`
 		GROUP BY s.id, s.name
 		ORDER BY active_jobs ASC, product_matches DESC`, orderID)
 	if err != nil {

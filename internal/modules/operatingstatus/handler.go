@@ -13,6 +13,18 @@ import (
 type Handler struct {
 	service       Service
 	vendorService vendor.Service
+	notifier      DecisionNotifier
+}
+
+// DecisionNotifier tells a vendor about an approval decision; it must not block.
+type DecisionNotifier interface {
+	VendorComplianceDecided(vendorID, status, reason string)
+}
+
+// WithNotifier enables vendor notifications for approval decisions.
+func (h *Handler) WithNotifier(n DecisionNotifier) *Handler {
+	h.notifier = n
+	return h
 }
 
 func NewHandler(service Service, vendorService vendor.Service) *Handler {
@@ -34,6 +46,9 @@ func (h *Handler) getCurrentStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := h.service.GetStatus(r.Context(), vendorProfile.ID.String())
 	if err != nil {
+		if middleware.ClientDisconnected(w, r) {
+			return
+		}
 		respondJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to load vendor operating status"})
 		return
 	}
@@ -73,6 +88,9 @@ func (h *Handler) decideCompliance(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if h.notifier != nil {
+		h.notifier.VendorComplianceDecided(chi.URLParam(r, "vendor_id"), string(decision.Status), decision.DecisionReason)
 	}
 	respondJSON(w, http.StatusOK, decision)
 }

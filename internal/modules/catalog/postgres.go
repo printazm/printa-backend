@@ -27,6 +27,12 @@ func (r *postgresRepo) Create(ctx context.Context, p *PlatformProduct) error {
 	return err
 }
 
+// productColumns COALESCEs the nullable text columns: scanning a NULL
+// description/sku/image_url into a Go string fails, and a single such row used
+// to turn the whole catalogue listing into a 500.
+const productColumns = `id, name, COALESCE(description, ''), category, base_price, currency,
+	COALESCE(sku, ''), COALESCE(image_url, ''), is_active, attributes, created_at, updated_at`
+
 func scanProduct(scan func(...interface{}) error) (*PlatformProduct, error) {
 	p := &PlatformProduct{}
 	var attrs []byte
@@ -47,14 +53,13 @@ func (r *postgresRepo) GetByID(ctx context.Context, id string) (*PlatformProduct
 	if err != nil {
 		return nil, err
 	}
-	row := r.db.QueryRowContext(ctx, `
-		SELECT id,name,description,category,base_price,currency,sku,image_url,is_active,attributes,created_at,updated_at
+	row := r.db.QueryRowContext(ctx, `SELECT `+productColumns+`
 		FROM platform_products WHERE id=$1`, uid)
 	return scanProduct(row.Scan)
 }
 
 func (r *postgresRepo) List(ctx context.Context, category string, activeOnly bool) ([]*PlatformProduct, error) {
-	query := `SELECT id,name,description,category,base_price,currency,sku,image_url,is_active,attributes,created_at,updated_at
+	query := `SELECT ` + productColumns + `
 	          FROM platform_products WHERE 1=1`
 	args := []interface{}{}
 	n := 1
