@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -519,6 +520,45 @@ type googleProfile struct {
 	Name          string `json:"name"`
 }
 
+func googleExchangeError(body []byte) error {
+	var result googleTokenResponse
+	if json.Unmarshal(body, &result) == nil && result.Error == "invalid_client" {
+		return errors.New("Google sign-in is unavailable because the app credentials were rejected. Please contact support.")
+	}
+	return errors.New("Google could not complete sign-in. Please start again.")
+}
+
+// A failed name lookup occurs before transmission. Never replay a token
+// exchange after an ambiguous timeout or a response from Google.
+func googleRequest(req *http.Request) (*http.Response, error) {
+	client := &http.Client{Timeout: 12 * time.Second}
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err := client.Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		var dns *net.DNSError
+		if attempt != 0 || !errors.As(err, &dns) {
+			break
+		}
+		select {
+		case <-req.Context().Done():
+			return nil, errors.New("Google sign-in was interrupted. Please start again.")
+		case <-time.After(400 * time.Millisecond):
+		}
+		req = req.Clone(req.Context())
+		if req.Body != nil {
+			if req.GetBody == nil {
+				break
+			}
+			req.Body, err = req.GetBody()
+			if err != nil {
+				break
+			}
+		}
+	}
+	return nil, errors.New("Printa could not reach Google. Please try signing in again in a moment.")
+}
 func exchangeGoogleCode(ctx context.Context, code string) (string, error) {
 	form := url.Values{}
 	form.Set("client_id", strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_CLIENT_ID")))
@@ -532,14 +572,14 @@ func exchangeGoogleCode(ctx context.Context, code string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := googleRequest(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("google token exchange failed: %s", string(body))
+		return "", googleExchangeError(body)
 	}
 	var parsed googleTokenResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -547,7 +587,7 @@ func exchangeGoogleCode(ctx context.Context, code string) (string, error) {
 	}
 	if parsed.AccessToken == "" {
 		if parsed.Error != "" {
-			return "", fmt.Errorf("google token exchange failed: %s", parsed.Description)
+			return "", googleExchangeError(body)
 		}
 		return "", errors.New("google token exchange returned no access token")
 	}
@@ -560,14 +600,14 @@ func fetchGoogleProfile(ctx context.Context, accessToken string) (*googleProfile
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := googleRequest(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("google userinfo failed: %s", string(body))
+		return nil, errors.New("Google could not confirm your profile. Please sign in again.")
 	}
 	var profile googleProfile
 	if err := json.Unmarshal(body, &profile); err != nil {

@@ -4,6 +4,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -33,5 +35,18 @@ func TestGoogleCallbackConfiguration(t *testing.T) {
 	t.Setenv("GOOGLE_OAUTH_REDIRECT_URL", local)
 	if googleCallbackURL() != local {
 		t.Fatal("callback override ignored")
+	}
+}
+
+func TestGoogleFailureRedirect(t *testing.T) {
+	msg := googleExchangeError([]byte(`{"error":"invalid_client","error_description":"private detail"}`)).Error()
+	if msg != "Google sign-in is unavailable because the app credentials were rejected. Please contact support." {
+		t.Fatal(msg)
+	}
+	w := httptest.NewRecorder()
+	redirectWithError(w, httptest.NewRequest("GET", "/", nil), "http://localhost:8080/auth/google/callback", msg+" & retry")
+	v, err := url.ParseQuery(strings.SplitN(w.Header().Get("Location"), "#", 2)[1])
+	if err != nil || v.Get("error") != msg+" & retry" {
+		t.Fatal(v, err)
 	}
 }

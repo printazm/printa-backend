@@ -136,8 +136,8 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) {
 	fragment := url.Values{}
 	fragment.Set("token", resp.Token)
 	fragment.Set("token_type", resp.TokenType)
-	redirectURL.Fragment = fragment.Encode()
-	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+	redirectURL.Fragment, redirectURL.RawFragment = "", ""
+	http.Redirect(w, r, redirectURL.String()+"#"+fragment.Encode(), http.StatusFound)
 }
 
 func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, message string) bool {
@@ -147,8 +147,8 @@ func redirectWithError(w http.ResponseWriter, r *http.Request, redirectURI, mess
 	}
 	fragment := url.Values{}
 	fragment.Set("error", message)
-	redirectURL.Fragment = fragment.Encode()
-	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+	redirectURL.Fragment, redirectURL.RawFragment = "", ""
+	http.Redirect(w, r, redirectURL.String()+"#"+fragment.Encode(), http.StatusFound)
 	return true
 }
 
